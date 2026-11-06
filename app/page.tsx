@@ -38,10 +38,10 @@ import { exportContractToExcel } from '@/lib/excelExport';
 const INITIAL_CONFIG: ContractConfig = ENTERPRISE_CONTRACTS[0];
 
 const INITIAL_RETRO_ENTRIES: RetroactiveSimulation[] = [
-  { periodMonth: 'Julho/2025', kmPrancha: 32500, kmPlataforma: 44200 },
-  { periodMonth: 'Agosto/2025', kmPrancha: 35800, kmPlataforma: 48900 },
-  { periodMonth: 'Setembro/2025', kmPrancha: 38100, kmPlataforma: 52400 },
-  { periodMonth: 'Outubro/2025', kmPrancha: 41300, kmPlataforma: 56100 },
+  { periodMonth: 'Julho/2026', kmPrancha: 32500, kmPlataforma: 44200 },
+  { periodMonth: 'Agosto/2026', kmPrancha: 35800, kmPlataforma: 48900 },
+  { periodMonth: 'Setembro/2026', kmPrancha: 38100, kmPlataforma: 52400 },
+  { periodMonth: 'Outubro/2026', kmPrancha: 41300, kmPlataforma: 56100 },
 ];
 
 const INITIAL_AUDIT_LOG: HomologationRecord[] = [
@@ -77,7 +77,7 @@ export default function ReajusteTarifarioPage() {
   const [homologationRecords, setHomologationRecords] =
     useState<HomologationRecord[]>(INITIAL_AUDIT_LOG);
   const [anpData, setAnpData] = useState<AnpPriceRecord[]>(INITIAL_ANP_HISTORY);
-  const [selectedAnpId, setSelectedAnpId] = useState<string | undefined>('anp-2025-10');
+  const [selectedAnpId, setSelectedAnpId] = useState<string | undefined>('anp-2026-w44');
 
   // Sync theme with document element
   useEffect(() => {
@@ -181,14 +181,64 @@ export default function ReajusteTarifarioPage() {
     };
   }, [retroEntries, activeScenario]);
 
-  // Refresh ANP simulation
-  const handleRefreshAnp = useCallback(() => {
+  // Sincronização Real com o Portal Oficial da ANP via API Route
+  const handleRefreshAnp = useCallback(async () => {
     setIsRefreshingAnp(true);
-    setTimeout(() => {
+    try {
+      const res = await fetch('/api/sync-anp', { method: 'POST' });
+      const data = await res.json();
+
+      if (data.success && data.record) {
+        const rec = data.record;
+        const newPrice = Number(rec.preco_medio_revenda);
+        const dataFimFormatada = rec.data_fim_semana
+          ? `${rec.data_fim_semana.slice(8, 10)}/${rec.data_fim_semana.slice(5, 7)}/${rec.data_fim_semana.slice(0, 4)}`
+          : '2026';
+
+        // Atualizar configuração do contrato em tempo real
+        setConfig((prev) => ({
+          ...prev,
+          currentP1: newPrice,
+          currentDate: dataFimFormatada,
+          anpSource: `ANP MS Oficial (${rec.postos_pesquisados} Postos)`,
+        }));
+
+        setSliderP1(newPrice);
+
+        // Atualizar ou inserir no topo do histórico
+        const delta = ((newPrice - config.baseP0) / config.baseP0) * 100;
+        const newAnpItem: AnpPriceRecord = {
+          id: `anp-live-${rec.data_inicio_semana}`,
+          period: `${rec.data_inicio_semana.slice(8, 10)}/${rec.data_inicio_semana.slice(5, 7)} a ${dataFimFormatada}`,
+          year: 2026,
+          month: Number(rec.data_fim_semana?.slice(5, 7)) || 10,
+          region: 'Mato Grosso do Sul (MS)',
+          subRegion: `Pesquisa Oficial ANP - ${rec.postos_pesquisados} Postos`,
+          dieselS10Price: newPrice,
+          minPrice: Number(rec.preco_minimo) || newPrice,
+          maxPrice: Number(rec.preco_maximo) || newPrice,
+          contractBaseP0: config.baseP0,
+          deltaPercent: Number(delta.toFixed(2)),
+          triggerFired: delta >= config.triggerThreshold * 100,
+          notes: `Sincronizado via Portal Oficial ANP (${rec.postos_pesquisados} postos)`,
+          sourceSheet: rec.fonte_url?.split('/')?.pop() || 'resumo_semanal_lpc.xlsx',
+        };
+
+        setAnpData((prev) => {
+          const filtered = prev.filter((p) => !p.period.includes(dataFimFormatada));
+          return [newAnpItem, ...filtered];
+        });
+
+        showToast(data.message || `Sincronizado com sucesso: R$ ${newPrice.toFixed(2)}/L`);
+      } else {
+        showToast(`Erro na sincronização: ${data.error || 'Falha desconhecida'}`);
+      }
+    } catch (err: any) {
+      showToast(`Erro ao conectar com API de sincronização: ${err?.message || err}`);
+    } finally {
       setIsRefreshingAnp(false);
-      showToast('Sincronização ANP atualizada com sucesso. Boletim MS Ref: 15/10/2025.');
-    }, 1000);
-  }, [showToast]);
+    }
+  }, [config.baseP0, config.triggerThreshold, showToast]);
 
   // Reset slider to official P1
   const handleResetOfficial = useCallback(() => {

@@ -51,7 +51,7 @@ export function Header({
           >
             <div className="w-2 h-2 rounded-full bg-emerald-500 pulse-live shrink-0"></div>
             <span className="hidden sm:inline text-slate-500 dark:text-slate-400 font-medium group-hover:text-emerald-500 transition-colors">
-              Bot ANP Diesel S-10:
+              Bot ANP S-10 (2026):
             </span>
             <span className="sm:hidden text-slate-500 dark:text-slate-400 font-medium">
               ANP:
@@ -60,22 +60,24 @@ export function Header({
               R$ {config.currentP1.toFixed(2)}/L
             </span>
             <span className="hidden lg:inline text-[10px] text-slate-400 dark:text-slate-500 border-l border-slate-300 dark:border-slate-700 pl-2">
-              MS (15/10/2025)
+              MS ({config.currentDate})
             </span>
-            <button
-              onClick={(e) => {
-                e.stopPropagation();
-                onRefreshAnp();
-              }}
-              disabled={isRefreshingAnp}
-              title="Simular sincronização com ANP"
-              className="p-1 hover:text-emerald-500 text-slate-400 dark:text-slate-500 transition-colors cursor-pointer"
-            >
-              <RefreshCw
-                className={`w-3 h-3 ${isRefreshingAnp ? 'animate-spin text-emerald-500' : ''}`}
-              />
-            </button>
           </div>
+
+          {/* Sincronizar ANP Oficial Button */}
+          <button
+            onClick={onRefreshAnp}
+            disabled={isRefreshingAnp}
+            title="Sincronizar com portal oficial da ANP agora"
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs transition-all shadow-xs disabled:opacity-60 cursor-pointer"
+          >
+            <RefreshCw
+              className={`w-3.5 h-3.5 ${isRefreshingAnp ? 'animate-spin' : ''}`}
+            />
+            <span className="hidden sm:inline">
+              {isRefreshingAnp ? 'Sincronizando...' : 'Sincronizar ANP'}
+            </span>
+          </button>
 
           {/* Theme Toggle */}
           <button
