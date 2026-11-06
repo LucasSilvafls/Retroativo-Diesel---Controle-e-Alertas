@@ -11,9 +11,17 @@ import {
   CheckCircle,
   X,
   Check,
+  Calendar,
+  Layers,
 } from 'lucide-react';
 import { AnpPriceRecord } from '@/lib/types';
+import { MONTH_NAMES_FULL } from '@/lib/anpUtils';
 import * as XLSX from 'xlsx';
+
+export interface MonthlyAggregatedRecord extends AnpPriceRecord {
+  weeksCount: number;
+  triggerWeeksCount: number;
+}
 
 interface AnpHistoryTableProps {
   data: AnpPriceRecord[];
@@ -33,6 +41,7 @@ export function AnpHistoryTable({
   const [search, setSearch] = useState('');
   const [selectedYear, setSelectedYear] = useState<string>('all');
   const [onlyTriggers, setOnlyTriggers] = useState(false);
+  const [viewGranularity, setViewGranularity] = useState<'weekly' | 'monthly'>('weekly');
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
 
   // New Record Form State
@@ -50,9 +59,73 @@ export function AnpHistoryTable({
     return Array.from(setYears).sort((a, b) => b.localeCompare(a));
   }, [data]);
 
+  // Selected reference record from raw weekly data (used to match monthly selection highlighting)
+  const selectedWeeklyRecord = useMemo(() => {
+    if (!selectedRecordId) return null;
+    return data.find((r) => r.id === selectedRecordId) || null;
+  }, [data, selectedRecordId]);
+
+  // Monthly Consolidated Aggregation
+  const monthlyRecords = useMemo<MonthlyAggregatedRecord[]>(() => {
+    const map = new Map<string, AnpPriceRecord[]>();
+    data.forEach((rec) => {
+      const key = `${rec.year}-${String(rec.month).padStart(2, '0')}`;
+      if (!map.has(key)) map.set(key, []);
+      map.get(key)!.push(rec);
+    });
+
+    const list: MonthlyAggregatedRecord[] = [];
+    map.forEach((records, key) => {
+      const [yearStr, monthStr] = key.split('-');
+      const year = parseInt(yearStr, 10);
+      const month = parseInt(monthStr, 10);
+      const count = records.length;
+      const avgPrice = records.reduce((acc, r) => acc + r.dieselS10Price, 0) / count;
+      const avgBaseP0 = records.reduce((acc, r) => acc + r.contractBaseP0, 0) / count;
+      const minP = Math.min(...records.map((r) => r.minPrice));
+      const maxP = Math.max(...records.map((r) => r.maxPrice));
+      const delta = ((avgPrice - avgBaseP0) / avgBaseP0) * 100;
+      const isTrigger = delta >= 8.0;
+      const triggerWeeksCount = records.filter((r) => r.triggerFired).length;
+      const monthName = MONTH_NAMES_FULL[month - 1] || `Mês ${month}`;
+
+      list.push({
+        id: `anp-month-${year}-${String(month).padStart(2, '0')}`,
+        period: `${monthName}/${year}`,
+        year,
+        month,
+        region: 'Mato Grosso do Sul (MS)',
+        subRegion: 'Consolidado Oficial ANP MS',
+        dieselS10Price: Number(avgPrice.toFixed(2)),
+        minPrice: Number(minP.toFixed(2)),
+        maxPrice: Number(maxP.toFixed(2)),
+        contractBaseP0: Number(avgBaseP0.toFixed(2)),
+        deltaPercent: Number(delta.toFixed(2)),
+        triggerFired: isTrigger,
+        notes: `Média consolidada oficial da ANP para ${monthName}/${year} apurada sobre ${count} semanas (${triggerWeeksCount} com gatilho disparado).`,
+        sourceSheet: `Consolidado Mensal ANP (${count} ${count === 1 ? 'semana' : 'semanas'})`,
+        weeksCount: count,
+        triggerWeeksCount,
+      });
+    });
+
+    // Ordenação decrescente: mês mais recente no topo (igual ao padrão da tabela de semanas)
+    list.sort((a, b) => {
+      if (a.year !== b.year) return b.year - a.year;
+      return b.month - a.month;
+    });
+
+    return list;
+  }, [data]);
+
+  // Active dataset according to selected granularity (weekly or monthly)
+  const activeDataset = useMemo(() => {
+    return viewGranularity === 'weekly' ? data : monthlyRecords;
+  }, [viewGranularity, data, monthlyRecords]);
+
   // Filtered dataset
   const filteredRecords = useMemo(() => {
-    return data.filter((item) => {
+    return activeDataset.filter((item) => {
       // Year filter
       if (selectedYear !== 'all' && item.year.toString() !== selectedYear) {
         return false;
@@ -71,47 +144,90 @@ export function AnpHistoryTable({
       }
       return true;
     });
-  }, [data, selectedYear, onlyTriggers, search]);
+  }, [activeDataset, selectedYear, onlyTriggers, search]);
 
-  // Export ANP Table to standalone Excel
+  // Export ANP Table to standalone Excel (supports both Weekly and Monthly mode)
   const handleExportAnpExcel = () => {
     const wb = XLSX.utils.book_new();
+    const isMonthly = viewGranularity === 'monthly';
+    const exportList = filteredRecords;
+
     const rows = [
-      ['HISTÓRICO DE PREÇOS ANP DIESEL S-10 - CASAGRANDE & ELDORADO BRASIL'],
+      [
+        isMonthly
+          ? 'HISTÓRICO MENSAL CONSOLIDADO DE PREÇOS ANP DIESEL S-10 - CASAGRANDE & ELDORADO BRASIL'
+          : 'HISTÓRICO DE PREÇOS ANP DIESEL S-10 - CASAGRANDE & ELDORADO BRASIL',
+      ],
       ['Praça / Região:', 'Mato Grosso do Sul (MS) / Três Lagoas'],
       ['Data da Exportação:', new Date().toLocaleDateString('pt-BR')],
+      ['Modo de Visualização:', isMonthly ? 'Consolidado Mensal' : 'Semanas Oficiais'],
       [],
-      [
-        'Período',
-        'Ano',
-        'Mês',
-        'Diesel S-10 Médio (R$/L)',
-        'Mínimo (R$/L)',
-        'Máximo (R$/L)',
-        'Preço Base Contrato P0 (R$/L)',
-        'Variação ΔD (%)',
-        'Status do Gatilho',
-        'Planilha / Boletim Fonte',
-        'Notas e Homologações',
-      ],
-      ...data.map((d) => [
-        d.period,
-        d.year,
-        d.month,
-        d.dieselS10Price.toFixed(2),
-        d.minPrice.toFixed(2),
-        d.maxPrice.toFixed(2),
-        d.contractBaseP0.toFixed(2),
-        `${d.deltaPercent.toFixed(2)}%`,
-        d.triggerFired ? 'GATILHO DISPARADO (≥8%)' : 'DENTRO DO LIMIAR',
-        d.sourceSheet,
-        d.notes,
-      ]),
+      isMonthly
+        ? [
+            'Mês / Competência',
+            'Ano',
+            'Mês',
+            'Semanas Consolidadas',
+            'Diesel S-10 Médio (R$/L)',
+            'Mínimo (R$/L)',
+            'Máximo (R$/L)',
+            'Preço Base Contrato P0 (R$/L)',
+            'Variação ΔD (%)',
+            'Status do Gatilho',
+            'Boletim / Origem',
+            'Notas e Homologações',
+          ]
+        : [
+            'Período',
+            'Ano',
+            'Mês',
+            'Diesel S-10 Médio (R$/L)',
+            'Mínimo (R$/L)',
+            'Máximo (R$/L)',
+            'Preço Base Contrato P0 (R$/L)',
+            'Variação ΔD (%)',
+            'Status do Gatilho',
+            'Planilha / Boletim Fonte',
+            'Notas e Homologações',
+          ],
+      ...exportList.map((d) => {
+        const item = d as MonthlyAggregatedRecord;
+        if (isMonthly) {
+          return [
+            item.period,
+            item.year,
+            item.month,
+            item.weeksCount ?? 1,
+            item.dieselS10Price.toFixed(2),
+            item.minPrice.toFixed(2),
+            item.maxPrice.toFixed(2),
+            item.contractBaseP0.toFixed(2),
+            `${item.deltaPercent.toFixed(2)}%`,
+            item.triggerFired ? 'GATILHO DISPARADO (≥8%)' : 'DENTRO DO LIMIAR',
+            item.sourceSheet,
+            item.notes,
+          ];
+        }
+        return [
+          d.period,
+          d.year,
+          d.month,
+          d.dieselS10Price.toFixed(2),
+          d.minPrice.toFixed(2),
+          d.maxPrice.toFixed(2),
+          d.contractBaseP0.toFixed(2),
+          `${d.deltaPercent.toFixed(2)}%`,
+          d.triggerFired ? 'GATILHO DISPARADO (≥8%)' : 'DENTRO DO LIMIAR',
+          d.sourceSheet,
+          d.notes,
+        ];
+      }),
     ];
 
     const ws = XLSX.utils.aoa_to_sheet(rows);
-    XLSX.utils.book_append_sheet(wb, ws, 'Preços_ANP_Diesel');
-    XLSX.writeFile(wb, `Planilha_Historico_ANP_Diesel_S10_${new Date().toISOString().slice(0, 10)}.xlsx`);
+    XLSX.utils.book_append_sheet(wb, ws, isMonthly ? 'Precos_ANP_Mensal' : 'Preços_ANP_Diesel');
+    const prefix = isMonthly ? 'Planilha_Historico_ANP_Mensal_Diesel_S10' : 'Planilha_Historico_ANP_Diesel_S10';
+    XLSX.writeFile(wb, `${prefix}_${new Date().toISOString().slice(0, 10)}.xlsx`);
   };
 
   const handleSaveNewRecord = (e: React.FormEvent) => {
@@ -145,7 +261,7 @@ export function AnpHistoryTable({
   return (
     <section className="bg-white dark:bg-[#131923] border border-slate-200 dark:border-[#283548] rounded-xl p-5 shadow-sm space-y-4 transition-colors">
       {/* Header and Action Buttons */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div>
           <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
             <FileSpreadsheet className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
@@ -158,9 +274,40 @@ export function AnpHistoryTable({
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
+          {/* Seletor de Granularidade: Modo Semanas vs Modo Meses */}
+          <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-[#1c2432] rounded-lg border border-slate-200 dark:border-[#283548]">
+            <button
+              type="button"
+              onClick={() => setViewGranularity('weekly')}
+              className={`px-3 py-1.5 rounded-md text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer ${
+                viewGranularity === 'weekly'
+                  ? 'bg-emerald-600 text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+              }`}
+              title="Visualizar por semanas oficiais individuais da ANP"
+            >
+              <Calendar className="w-3.5 h-3.5" />
+              <span>Semanas</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewGranularity('monthly')}
+              className={`px-3 py-1.5 rounded-md text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer ${
+                viewGranularity === 'monthly'
+                  ? 'bg-emerald-600 text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+              }`}
+              title="Visualizar consolidados mensais com média de preços e gatilhos"
+            >
+              <Layers className="w-3.5 h-3.5" />
+              <span>Meses</span>
+            </button>
+          </div>
+
           <button
             onClick={handleExportAnpExcel}
-            className="px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-[#1c2432] hover:bg-slate-200 dark:hover:bg-[#283548] border border-slate-300 dark:border-[#283548] text-slate-700 dark:text-slate-200 text-xs font-medium flex items-center gap-1.5 transition-all shadow-xs"
+            className="px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-[#1c2432] hover:bg-slate-200 dark:hover:bg-[#283548] border border-slate-300 dark:border-[#283548] text-slate-700 dark:text-slate-200 text-xs font-medium flex items-center gap-1.5 transition-all shadow-xs cursor-pointer"
+            title={viewGranularity === 'monthly' ? 'Exportar histórico consolidado mensal em Excel' : 'Exportar histórico semanal em Excel'}
           >
             <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
             <span>Exportar Planilha ANP</span>
@@ -168,7 +315,7 @@ export function AnpHistoryTable({
 
           <button
             onClick={() => setIsAddModalOpen(true)}
-            className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-1.5 shadow-xs transition-all"
+            className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-1.5 shadow-xs transition-all cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
             <span>Inserir Preço ANP</span>
@@ -183,21 +330,25 @@ export function AnpHistoryTable({
           <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
           <input
             type="text"
-            placeholder="Buscar por mês, boletim ou parecer (ex: Out/2025, safra, gatilho)..."
+            placeholder={
+              viewGranularity === 'monthly'
+                ? 'Buscar por mês consolidado (ex: Outubro, Out/2026, 2026)...'
+                : 'Buscar por mês, boletim ou parecer (ex: Out/2026, safra, gatilho)...'
+            }
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             className="w-full bg-slate-50 dark:bg-[#1c2432] border border-slate-300 dark:border-[#283548] rounded-lg pl-9 pr-3 py-1.5 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:border-emerald-500 focus:outline-hidden"
           />
         </div>
 
-        {/* Year & Trigger Filters */}
+        {/* Year, Trigger Filters & Counter */}
         <div className="flex items-center gap-3 flex-wrap">
           <div className="flex items-center gap-1 text-xs">
             <span className="text-slate-500 dark:text-slate-400 text-[11px]">Ano:</span>
             <select
               value={selectedYear}
               onChange={(e) => setSelectedYear(e.target.value)}
-              className="bg-slate-50 dark:bg-[#1c2432] border border-slate-300 dark:border-[#283548] rounded-lg px-2.5 py-1 text-xs text-slate-800 dark:text-white focus:border-emerald-500 focus:outline-hidden"
+              className="bg-slate-50 dark:bg-[#1c2432] border border-slate-300 dark:border-[#283548] rounded-lg px-2.5 py-1 text-xs text-slate-800 dark:text-white focus:border-emerald-500 focus:outline-hidden cursor-pointer"
             >
               <option value="all">Todos os Anos</option>
               {availableYears.map((yr) => (
@@ -220,6 +371,10 @@ export function AnpHistoryTable({
               Apenas Gatilhos Disparados (≥ 8%)
             </span>
           </label>
+
+          <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-slate-100 dark:bg-[#1c2432] text-slate-600 dark:text-slate-400 border border-slate-200 dark:border-[#283548]">
+            {filteredRecords.length} {viewGranularity === 'weekly' ? 'semanas' : 'meses'}
+          </span>
         </div>
       </div>
 
@@ -228,7 +383,9 @@ export function AnpHistoryTable({
         <table className="w-full text-left border-collapse">
           <thead>
             <tr className="border-b border-slate-200 dark:border-[#283548] bg-slate-100 dark:bg-[#1c2432] text-[10px] font-mono font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-              <th className="py-2.5 px-3">Período / Mês</th>
+              <th className="py-2.5 px-3">
+                {viewGranularity === 'monthly' ? 'Mês / Competência' : 'Período / Semana'}
+              </th>
               <th className="py-2.5 px-3">Preço Médio ANP</th>
               <th className="py-2.5 px-3">Faixa Mín / Máx</th>
               <th className="py-2.5 px-3">Base Contrato (P0)</th>
@@ -247,7 +404,13 @@ export function AnpHistoryTable({
               </tr>
             ) : (
               filteredRecords.map((item) => {
-                const isSelected = selectedRecordId === item.id;
+                const monthlyItem = item as MonthlyAggregatedRecord;
+                const isSelected =
+                  selectedRecordId === item.id ||
+                  (viewGranularity === 'monthly' &&
+                    selectedWeeklyRecord &&
+                    selectedWeeklyRecord.year === item.year &&
+                    selectedWeeklyRecord.month === item.month);
                 return (
                   <tr
                     key={item.id}
@@ -263,7 +426,14 @@ export function AnpHistoryTable({
                       {item.triggerFired && (
                         <Flame className="w-3.5 h-3.5 text-red-500 shrink-0" />
                       )}
-                      <span>{item.period}</span>
+                      <div>
+                        <span>{item.period}</span>
+                        {viewGranularity === 'monthly' && (
+                          <span className="block text-[10px] text-slate-400 dark:text-slate-500 font-normal font-sans">
+                            {monthlyItem.weeksCount} {monthlyItem.weeksCount === 1 ? 'semana apurada' : 'semanas apuradas'}
+                          </span>
+                        )}
+                      </div>
                     </td>
                     <td className="py-2.5 px-3 text-emerald-600 dark:text-emerald-400 font-bold">
                       R$ {item.dieselS10Price.toFixed(2)} /L
@@ -305,8 +475,12 @@ export function AnpHistoryTable({
                     <td className="py-2.5 px-3 text-right">
                       <button
                         onClick={() => onSelectRecord(item)}
-                        className="px-2.5 py-1 rounded bg-slate-100 dark:bg-[#1c2432] hover:bg-emerald-600 hover:text-white dark:hover:bg-emerald-600 text-slate-700 dark:text-slate-300 text-[11px] font-medium transition-all inline-flex items-center gap-1 shadow-2xs"
-                        title="Carregar preço deste mês na Memória de Cálculo e Simulador"
+                        className="px-2.5 py-1 rounded bg-slate-100 dark:bg-[#1c2432] hover:bg-emerald-600 hover:text-white dark:hover:bg-emerald-600 text-slate-700 dark:text-slate-300 text-[11px] font-medium transition-all inline-flex items-center gap-1 shadow-2xs cursor-pointer"
+                        title={
+                          viewGranularity === 'monthly'
+                            ? `Carregar média mensal de ${item.period} na Memória de Cálculo`
+                            : 'Carregar preço desta semana na Memória de Cálculo e Simulador'
+                        }
                       >
                         <span>Simular</span>
                         <ArrowRight className="w-3 h-3" />

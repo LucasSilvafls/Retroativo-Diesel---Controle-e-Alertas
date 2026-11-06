@@ -46,14 +46,6 @@ export function Header({
               priority
             />
           </div>
-          <div className="hidden xl:flex flex-col border-l border-slate-300 dark:border-[#283548] pl-3 leading-tight">
-            <span className="text-[10px] font-bold tracking-wider text-slate-700 dark:text-slate-300 uppercase font-mono">
-              Unidade CCO
-            </span>
-            <span className="text-[9px] text-slate-500 dark:text-slate-400 font-mono">
-              Reajuste Paramétrico
-            </span>
-          </div>
         </div>
 
         {/* Telemetry Readouts & Controls */}
