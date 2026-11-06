@@ -1,0 +1,892 @@
+<!DOCTYPE html><html lang="pt-BR" class="dark"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Retroativo Automático - Reajuste Tarifário Eldorado Brasil | Casagrande</title>
+  
+  <!-- Fonts -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin="">
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700;800&amp;family=Plus+Jakarta+Sans:wght@400;500;600;700;800&amp;display=swap" rel="stylesheet">
+  
+  <!-- Tailwind CDN & Lucide Icons -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://unpkg.com/lucide@latest"></script>
+  
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          colors: {
+            brand: {
+              primary: '#22c55e',
+              lightPrimary: '#16a34a',
+              glow: '#2ca03a',
+            },
+            obsidian: {
+              page: '#0c1017',
+              card: '#131923',
+              surface: '#1c2432',
+              hover: '#283548',
+              border: '#283548',
+              muted: '#8191a6',
+              text: '#f8fafc',
+            },
+            executive: {
+              page: '#f8fafc',
+              card: '#ffffff',
+              surface: '#f1f5f9',
+              hover: '#e2e8f0',
+              border: '#e2e8f0',
+              muted: '#64748b',
+              text: '#0f172a',
+            }
+          },
+          fontFamily: {
+            sans: ['"Plus Jakarta Sans"', 'Inter', 'sans-serif'],
+            mono: ['"JetBrains Mono"', 'ui-monospace', 'monospace'],
+          }
+        }
+      }
+    }
+  </script>
+
+  <style>
+    .font-mono-tabular {
+      font-family: 'JetBrains Mono', monospace;
+      font-feature-settings: "tnum" 1, "zero" 1;
+    }
+    .glow-green {
+      box-shadow: 0 0 16px rgba(34, 197, 94, 0.28);
+    }
+    .glow-red {
+      box-shadow: 0 0 16px rgba(239, 68, 68, 0.28);
+    }
+    @keyframes pulseLive {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.4; transform: scale(1.15); }
+    }
+    .pulse-live {
+      animation: pulseLive 2s infinite ease-in-out;
+    }
+    /* Custom scrollbar */
+    ::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    ::-webkit-scrollbar-track {
+      background: rgba(0,0,0,0.1);
+    }
+    ::-webkit-scrollbar-thumb {
+      background: #283548;
+      border-radius: 4px;
+    }
+    @media print {
+      body { background: white !important; color: black !important; }
+      .no-print { display: none !important; }
+      .print-only { display: block !important; }
+    }
+  </style>
+</head>
+<body class="bg-[#0c1017] text-[#f8fafc] font-sans antialiased min-h-screen selection:bg-brand-primary/30 transition-colors duration-200">
+
+  <!-- TOP HEADER (ITDS v2.0) -->
+  <header class="sticky top-0 z-40 w-full border-b border-[#283548] bg-[#0c1017]/95 backdrop-blur-md px-4 sm:px-6 lg:px-8 py-3 transition-colors duration-200" id="mainHeader">
+    <div class="max-w-[1680px] mx-auto flex items-center justify-between gap-4">
+      
+      <!-- Brand & Unit -->
+      <div class="flex items-center gap-4 py-0.5">
+  <div class="flex items-center">
+    <img src="https://lh3.googleusercontent.com/aida-public/AB6AXuD4RTQFMtrPNMq2x5i_mpAfkPyiwC-ffFPD-0U1Ad9y6o60SasOOJk49BNnOt2Y1itIXRrMxaib9pbknh_xlG92XBLvJdbV29OLWYhJAjzVbnrd3GKDPhrp2jz3gqAE8VX3NgVy5UUp1OmP8gABI5DUDBRbIlB35iSoJo3JgOW9TbEHsUI8oFuNQPC-XZFg1ZG1C_Pqm13-AGlmO6Fa69XOrK0uQCivqSoXDBN1BxA1mc7DApJRH1hF" alt="Casagrande Locações e Transportes" class="h-10 w-auto max-h-11 object-contain brightness-105 filter">
+  </div>
+  <div class="hidden sm:block h-8 w-px bg-[#283548]"></div>
+  <div class="flex flex-col justify-center text-[11px] leading-tight">
+    
+    
+  </div>
+</div>
+
+      <!-- Telemetry Readouts & Bot Status -->
+      <div class="flex items-center gap-3.5 sm:gap-4">
+  <!-- ANP Live Bot Ticker -->
+  <div class="hidden md:flex items-center gap-2.5 px-3.5 py-1.5 rounded-lg bg-[#131923] border border-[#283548] text-xs shadow-sm">
+    <div class="w-2 h-2 rounded-full bg-emerald-500 pulse-live"></div>
+    <span class="text-slate-400 font-medium">Bot ANP Diesel S-10:</span>
+    <span class="font-mono-tabular font-bold text-emerald-400">R$ 7,26/L</span>
+    <span class="text-[10px] text-slate-400 border-l border-slate-700 pl-2">Sincronizado há 14min</span>
+  </div>
+
+  <!-- Contract Selector Badge -->
+  
+
+  <!-- Theme Toggle -->
+  <button id="themeToggleBtn" onclick="toggleTheme()" class="p-2 rounded-lg bg-[#131923] border border-[#283548] text-slate-300 hover:text-white hover:border-slate-500 transition-all text-xs flex items-center justify-center shadow-sm" title="Alternar entre CCO Obsidian e Executive Clean">
+    <i data-lucide="sun" id="themeSunIcon" class="w-4 h-4 hidden"></i>
+    <i data-lucide="moon" id="themeMoonIcon" class="w-4 h-4 text-emerald-400"></i>
+  </button>
+
+  <!-- User Profile Pill -->
+  <div class="flex items-center gap-2.5 pl-3 border-l border-[#283548]">
+    <div class="w-8 h-8 rounded-full bg-emerald-600/20 border border-emerald-500/40 flex items-center justify-center text-xs font-bold text-emerald-400 shadow-inner">
+      GC
+    </div>
+    <div class="hidden sm:block text-left">
+      <div class="text-xs font-semibold text-white leading-tight">Gestão Contratual</div>
+      <div class="text-[10px] text-slate-400 leading-tight font-mono">OPERADOR CCO</div>
+    </div>
+  </div>
+</div>
+
+    </div>
+  </header>
+
+  <!-- MAIN WRAPPER -->
+  <main class="max-w-[1680px] mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
+
+    <!-- BREADCRUMB & INTRO HEADER -->
+    <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-2">
+      <div>
+        <div class="flex items-center gap-2 text-xs font-mono text-slate-400 uppercase tracking-wider mb-1">
+          <span class="">Contratos</span>
+          <span class="">&gt;</span>
+          <span class="text-emerald-400">Eldorado Brasil Celulose</span>
+          <span class="">&gt;</span>
+          <span class="">Gatilho de Reajuste &amp; Retroativo</span>
+        </div>
+        <h1 class="text-2xl sm:text-3xl font-bold tracking-tight text-white flex items-center gap-3">
+          Memória de Cálculo &amp; Homologação de Reajuste
+          <span class="px-2.5 py-0.5 rounded text-xs font-bold font-mono uppercase bg-red-500/10 text-red-400 border border-red-500/30 flex items-center gap-1.5 glow-red">
+            <span class="w-1.5 h-1.5 rounded-full bg-red-500 animate-ping"></span>
+            Gatilho Disparado (21,81% ≥ 8,00%)
+          </span>
+        </h1>
+        <p class="text-sm text-slate-400 mt-1 max-w-4xl">
+          Apuração contínua de variação do Diesel S-10 (ANP MS) versus Preço Base Vigente acordado contratualmente. Geração de relatórios executivos e memórias analíticas.</p>
+      </div>
+
+      <!-- Action Group -->
+      <div class="flex items-center gap-2.5 flex-wrap">
+        <button onclick="exportToExcel()" class="px-3.5 py-2 rounded-md bg-[#131923] hover:bg-[#1c2432] border border-[#283548] text-slate-200 text-xs font-medium flex items-center gap-2 transition-all shadow-sm">
+          <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="file-spreadsheet" aria-hidden="true" class="lucide lucide-file-spreadsheet w-4 h-4 text-emerald-400"><path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"></path><path d="M14 2v5a1 1 0 0 0 1 1h5"></path><path d="M8 13h2"></path><path d="M14 13h2"></path><path d="M8 17h2"></path><path d="M14 17h2"></path></svg>
+          Exportar Excel (.xlsx)
+        </button>
+        <button onclick="window.print()" class="px-3.5 py-2 rounded-md bg-[#131923] hover:bg-[#1c2432] border border-[#283548] text-slate-200 text-xs font-medium flex items-center gap-2 transition-all shadow-sm">
+          <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="printer" aria-hidden="true" class="lucide lucide-printer w-4 h-4 text-slate-400"><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"></path><path d="M6 9V3a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v6"></path><rect x="6" y="14" width="12" height="8" rx="1"></rect></svg>
+          Imprimir Dossiê
+        </button>
+        <button onclick="openHomologationModal()" class="px-4 py-2 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs flex items-center gap-2 transition-all glow-green shadow-md active:scale-95">
+          <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="shield-check" aria-hidden="true" class="lucide lucide-shield-check w-4 h-4"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"></path><path d="m9 12 2 2 4-4"></path></svg>
+          Homologar Virada de Base
+        </button>
+      </div>
+    </div>
+
+    <!-- CONTRACT BANNER (Component 2) -->
+    <section class="bg-[#131923] border border-[#283548] rounded-lg p-5 shadow-sm relative overflow-hidden">
+      <div class="absolute -right-16 -top-16 w-64 h-64 bg-emerald-500/5 rounded-full blur-3xl pointer-events-none"></div>
+
+      <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-6 relative z-10">
+        <!-- Client Details -->
+        <div class="space-y-3">
+          <div class="flex items-center gap-3">
+            <span class="px-2.5 py-1 rounded bg-[#1c2432] border border-[#283548] text-xs font-mono font-bold text-slate-300">
+              CONTRATO #CT-2023/0488-REV4
+            </span>
+            <span class="px-2 py-0.5 rounded text-[11px] font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/30">
+              Status: Ativo &amp; Operacional
+            </span>
+            <span class="text-xs text-slate-400 hidden sm:inline">Três Lagoas / MS</span>
+          </div>
+
+          <div class="grid grid-cols-2 sm:grid-cols-4 gap-4 pt-1">
+            <div>
+              <div class="text-[10px] font-mono uppercase text-slate-400 tracking-wider">Preço Base Vigente (P0)</div>
+              <div class="font-mono-tabular text-lg font-bold text-white mt-0.5">R$ 5,96 <span class="text-xs font-normal text-slate-400">/L</span></div>
+              <div class="text-[11px] text-slate-400 mt-0.5">Data Base: 30/06/2025</div>
+            </div>
+
+            <div>
+              <div class="text-[10px] font-mono uppercase text-slate-400 tracking-wider">Preço Apurado Atual (P1)</div>
+              <div class="font-mono-tabular text-lg font-bold text-emerald-400 mt-0.5">R$ 7,26 <span class="text-xs font-normal text-slate-400">/L</span></div>
+              <div class="text-[11px] text-slate-400 mt-0.5">ANP MS (15/10/2025)</div>
+            </div>
+
+            <div>
+              <div class="text-[10px] font-mono uppercase text-slate-400 tracking-wider">Peso Diesel no Contrato</div>
+              <div class="font-mono-tabular text-lg font-bold text-amber-400 mt-0.5">37,02%</div>
+              <div class="text-[11px] text-slate-400 mt-0.5">Cláusula 7.2 (Frota Florestal)</div>
+            </div>
+
+            <div>
+              <div class="text-[10px] font-mono uppercase text-slate-400 tracking-wider">Regra de Gatilho / Limiar</div>
+              <div class="font-mono-tabular text-lg font-bold text-red-400 mt-0.5">8,00% <span class="text-xs font-medium text-slate-400">(Bruto)</span></div>
+              <div class="text-[11px] text-slate-400 mt-0.5">Disparo com ΔD ≥ 8%</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Trigger Status Summary Box -->
+        <div class="bg-[#1c2432] border border-red-500/30 rounded-lg p-4 min-w-[280px] lg:max-w-xs flex flex-col justify-between">
+          <div class="flex items-center justify-between text-xs mb-2">
+            <span class="text-slate-300 font-medium flex items-center gap-1.5">
+              <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="alert-triangle" aria-hidden="true" class="lucide lucide-alert-triangle w-4 h-4 text-red-400"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"></path><path d="M12 9v4"></path><path d="M12 17h.01"></path></svg>
+              Condição de Gatilho
+            </span>
+            <span class="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-red-500/20 text-red-400 border border-red-500/40">
+              ATINGIDO
+            </span>
+          </div>
+          
+          <div class="space-y-1.5 text-xs">
+            <div class="flex justify-between items-center">
+              <span class="text-slate-400">Variação Bruta:</span>
+              <span class="font-mono-tabular font-bold text-red-400 text-sm">+21,8121%</span>
+            </div>
+            <div class="flex justify-between items-center">
+              <span class="text-slate-400">Limiar Contratual:</span>
+              <span class="font-mono-tabular text-slate-300">8,0000%</span>
+            </div>
+            <div class="w-full bg-[#131923] h-2 rounded-full overflow-hidden mt-1">
+              <div class="bg-red-500 h-full rounded-full" style="width: 100%"></div>
+            </div>
+            <div class="text-[10px] text-slate-400 text-right pt-0.5">
+              Margem excedida em <span class="text-red-400 font-mono font-bold">+13,81 p.p.</span>
+            </div>
+          </div>
+        </div>
+
+      </div>
+    </section>
+
+    <!-- KPI TRIGGER GRID (Component 3) -->
+    <section class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      
+      <!-- KPI 1: Variação Bruta do Diesel -->
+      <div class="bg-[#131923] border border-[#283548] rounded-lg p-5 flex flex-col justify-between relative group hover:border-slate-600 transition-all">
+        <div class="flex items-center justify-between">
+          <span class="text-[10px] font-mono uppercase font-bold text-slate-400 tracking-wider">Variação Bruta (ΔD)</span>
+          <span class="p-1.5 rounded bg-red-500/10 border border-red-500/30 text-red-400">
+            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="trending-up" aria-hidden="true" class="lucide lucide-trending-up w-4 h-4"><path d="M16 7h6v6"></path><path d="m22 7-8.5 8.5-5-5L2 17"></path></svg>
+          </span>
+        </div>
+        <div class="my-3">
+          <div class="text-3xl font-mono-tabular font-extrabold text-red-400 tracking-tight">+21,8121%</div>
+          <div class="text-xs text-slate-400 mt-1 flex items-center gap-1 font-mono-tabular">
+            <span class="">(R$ 7,26 - R$ 5,96) / R$ 5,96</span>
+          </div>
+        </div>
+        <div class="pt-3 border-t border-[#283548] flex items-center justify-between text-[11px] text-slate-400">
+          <span class="">Gatilho contratual:</span>
+          <span class="font-mono-tabular font-bold text-red-400">Disparo &gt; 8,0%</span>
+        </div>
+      </div>
+
+      <!-- KPI 2: Variação Ponderada Pura -->
+      <div class="bg-[#131923] border border-[#283548] rounded-lg p-5 flex flex-col justify-between relative group hover:border-slate-600 transition-all">
+        <div class="flex items-center justify-between">
+          <span class="text-[10px] font-mono uppercase font-bold text-slate-400 tracking-wider">Ponderada Pura</span>
+          <span class="p-1.5 rounded bg-amber-500/10 border border-amber-500/30 text-amber-400">
+            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="scale" aria-hidden="true" class="lucide lucide-scale w-4 h-4"><path d="M12 3v18"></path><path d="m19 8 3 8a5 5 0 0 1-6 0zV7"></path><path d="M3 7h1a17 17 0 0 0 8-2 17 17 0 0 0 8 2h1"></path><path d="m5 8 3 8a5 5 0 0 1-6 0zV7"></path><path d="M7 21h10"></path></svg>
+          </span>
+        </div>
+        <div class="my-3">
+          <div class="text-3xl font-mono-tabular font-extrabold text-amber-400 tracking-tight">+8,075%</div>
+          <div class="text-xs text-slate-400 mt-1 font-mono-tabular">
+            ΔD (21,81%) × Peso Diesel (37,02%)
+          </div>
+        </div>
+        <div class="pt-3 border-t border-[#283548] flex items-center justify-between text-[11px] text-slate-400">
+          <span class="">Impacto puro combustível:</span>
+          <span class="font-mono-tabular text-slate-300 font-bold">8,075 p.p.</span>
+        </div>
+      </div>
+
+      <!-- KPI 3: Variação Total Homologada -->
+      <div class="bg-[#131923] border border-emerald-500/30 rounded-lg p-5 flex flex-col justify-between relative group hover:border-emerald-500/50 transition-all">
+        <div class="flex items-center justify-between">
+          <span class="text-[10px] font-mono uppercase font-bold text-emerald-400 tracking-wider">Reajuste Homologado</span>
+          <span class="p-1.5 rounded bg-emerald-500/10 border border-emerald-500/30 text-emerald-400">
+            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="check-check" aria-hidden="true" class="lucide lucide-check-check w-4 h-4"><path d="M18 6 7 17l-5-5"></path><path d="m22 10-7.5 7.5L13 16"></path></svg>
+          </span>
+        </div>
+        <div class="my-3">
+          <div class="text-3xl font-mono-tabular font-extrabold text-emerald-400 tracking-tight">+8,72%</div>
+          <div class="text-xs text-slate-400 mt-1 font-mono-tabular">
+            8,075% + 0,65% (Custos Adicionais)
+          </div>
+        </div>
+        <div class="pt-3 border-t border-[#283548] flex items-center justify-between text-[11px] text-slate-400">
+          <span class="">Fator Multiplicador:</span>
+          <span class="font-mono-tabular text-emerald-400 font-bold text-xs bg-emerald-500/10 px-1.5 py-0.5 rounded border border-emerald-500/20">1,0872</span>
+        </div>
+      </div>
+
+      <!-- KPI 4: Incremento Médio por Km -->
+      <div class="bg-[#131923] border border-[#283548] rounded-lg p-5 flex flex-col justify-between relative group hover:border-slate-600 transition-all">
+        <div class="flex items-center justify-between">
+          <span class="text-[10px] font-mono uppercase font-bold text-slate-400 tracking-wider">Impacto Médio / KM</span>
+          <span class="p-1.5 rounded bg-blue-500/10 border border-blue-500/30 text-blue-400">
+            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="milestone" aria-hidden="true" class="lucide lucide-milestone w-4 h-4"><path d="M12 13v8"></path><path d="M12 3v3"></path><path d="M18.172 6a2 2 0 0 1 1.414.586l2.06 2.06a1.207 1.207 0 0 1 0 1.708l-2.06 2.06a2 2 0 0 1-1.414.586H4a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1z"></path></svg>
+          </span>
+        </div>
+        <div class="my-3">
+          <div class="text-3xl font-mono-tabular font-extrabold text-white tracking-tight">+R$ 0,64 <span class="text-sm font-normal text-slate-400">/km</span></div>
+          <div class="text-xs text-slate-400 mt-1 font-mono-tabular">
+            Prancha (+R$ 0,75) / Plat. (+R$ 0,53)
+          </div>
+        </div>
+        <div class="pt-3 border-t border-[#283548] flex items-center justify-between text-[11px] text-slate-400">
+          <span class="">Média ponderada da frota:</span>
+          <span class="font-mono-tabular text-emerald-400 font-bold">100% elegível</span>
+        </div>
+      </div>
+
+    </section>
+
+    <!-- CALCULATION MEMORY TABLE (Component 4) -->
+    <section class="bg-[#131923] border border-[#283548] rounded-lg overflow-hidden shadow-sm">
+      <div class="px-5 py-4 border-b border-[#283548] flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-[#172030]/40">
+        <div>
+          <h2 class="text-base font-bold text-white flex items-center gap-2">
+            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="calculator" aria-hidden="true" class="lucide lucide-calculator w-4 h-4 text-emerald-400"><rect width="16" height="20" x="4" y="2" rx="2"></rect><line x1="8" x2="16" y1="6" y2="6"></line><line x1="16" x2="16" y1="14" y2="18"></line><path d="M16 10h.01"></path><path d="M12 10h.01"></path><path d="M8 10h.01"></path><path d="M12 14h.01"></path><path d="M8 14h.01"></path><path d="M12 18h.01"></path><path d="M8 18h.01"></path></svg>
+            Memória de Cálculo de Reajuste - Eldorado Brasil Celulose
+          </h2>
+          <p class="text-xs text-slate-400 mt-0.5">
+            Dossiê de auditoria contratual com fórmulas estritas e arredondamento homologado de 2 casas decimais para tarifas.
+          </p>
+        </div>
+        <div class="flex items-center gap-2">
+          <span class="text-xs text-slate-400 font-mono">Fórmula: Tarifa_Nova = Tarifa_Atual × 1,0872</span>
+        </div>
+      </div>
+
+      <div class="overflow-x-auto">
+        <table class="w-full text-left border-collapse">
+          <thead>
+            <tr class="border-b border-[#283548] bg-[#1c2432]/60 text-[10px] font-mono font-bold uppercase tracking-wider text-slate-400">
+              <th class="py-3 px-4">Parâmetro / Componente</th>
+              <th class="py-3 px-4">Base Vigente (P0)</th>
+              <th class="py-3 px-4">Apurado Atual (P1)</th>
+              <th class="py-3 px-4">Variação (%)</th>
+              <th class="py-3 px-4">Peso Contratual</th>
+              <th class="py-3 px-4">Impacto Ponderado</th>
+              <th class="py-3 px-4 text-right">Observações de Auditoria</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-[#283548] text-xs font-mono-tabular">
+            <!-- Linha 1: Diesel S-10 -->
+            <tr class="hover:bg-[#1c2432]/40 transition-colors">
+              <td class="py-3.5 px-4 font-sans font-semibold text-white flex items-center gap-2">
+                <span class="w-2 h-2 rounded-full bg-emerald-400"></span>
+                Diesel S-10 (ANP MS)
+              </td>
+              <td class="py-3.5 px-4 text-slate-300">R$ 5,96</td>
+              <td class="py-3.5 px-4 text-emerald-400 font-bold">R$ 7,26</td>
+              <td class="py-3.5 px-4 text-red-400 font-bold">+21,8121%</td>
+              <td class="py-3.5 px-4 text-amber-400 font-bold">37,02%</td>
+              <td class="py-3.5 px-4 text-amber-300 font-bold">+8,0750%</td>
+              <td class="py-3.5 px-4 text-slate-400 text-right font-sans text-[11px]">
+                Boletim semanal ANP Região MS (Ref. 15/10/2025)
+              </td>
+            </tr>
+
+            <!-- Linha 2: Adicionais Acordados -->
+            <tr class="hover:bg-[#1c2432]/40 transition-colors">
+              <td class="py-3.5 px-4 font-sans font-semibold text-white flex items-center gap-2">
+                <span class="w-2 h-2 rounded-full bg-blue-400"></span>
+                Componentes Adicionais Acordados
+              </td>
+              <td class="py-3.5 px-4 text-slate-400">-</td>
+              <td class="py-3.5 px-4 text-slate-400">-</td>
+              <td class="py-3.5 px-4 text-blue-400 font-bold">+0,6500%</td>
+              <td class="py-3.5 px-4 text-slate-400">Fixo</td>
+              <td class="py-3.5 px-4 text-blue-300 font-bold">+0,6500%</td>
+              <td class="py-3.5 px-4 text-slate-400 text-right font-sans text-[11px]">
+                Aditivo contratual: Despesas de insumos &amp; lubrificantes
+              </td>
+            </tr>
+
+            <!-- Linha Totalizadora: Reajuste Final -->
+            <tr class="bg-[#172030]/80 font-bold text-slate-200">
+              <td class="py-3.5 px-4 font-sans text-emerald-400 uppercase tracking-wider text-xs">
+                Total do Reajuste Homologado
+              </td>
+              <td class="py-3.5 px-4 text-slate-400">-</td>
+              <td class="py-3.5 px-4 text-slate-400">-</td>
+              <td class="py-3.5 px-4 text-slate-400">-</td>
+              <td class="py-3.5 px-4 text-slate-400">-</td>
+              <td class="py-3.5 px-4 text-emerald-400 text-sm font-extrabold">+8,7250% → 8,72%</td>
+              <td class="py-3.5 px-4 text-right font-mono text-emerald-300">
+                Fator Multiplicador: 1,0872
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <!-- TABELA SECUNDÁRIA: APLICAÇÃO NAS TARIFAS CONTRATUAIS -->
+      <div class="border-t border-[#283548] p-5 bg-[#0c1017]/40">
+        <h3 class="text-xs font-mono font-bold uppercase text-slate-300 tracking-wider mb-3 flex items-center gap-2">
+          <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="layers" aria-hidden="true" class="lucide lucide-layers w-3.5 h-3.5 text-emerald-400"><path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z"></path><path d="M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12"></path><path d="M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17"></path></svg>
+          Tarifas Contratuais Reajustadas (Por Quilômetro Rodado)
+        </h3>
+
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+          
+          <!-- Card Tarifa 1: Prancha -->
+          <div class="p-4 rounded-lg bg-[#172030] border border-[#283548] flex flex-col justify-between">
+            <div class="flex items-center justify-between">
+              <div>
+                <span class="text-xs font-bold text-white uppercase tracking-tight">Transporte Prancha</span>
+                <span class="block text-[11px] text-slate-400 font-mono">Pesados / Transporte de Máquinas Florestais</span>
+              </div>
+              <span class="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+                +R$ 0,75/km
+              </span>
+            </div>
+            
+            <div class="my-3 flex items-baseline justify-between pt-2 border-t border-[#283548]">
+              <div>
+                <div class="text-[10px] text-slate-400 font-mono uppercase">Tarifa Vigente (P0)</div>
+                <div class="text-base font-mono-tabular text-slate-300 line-through">R$ 8,62 /km</div>
+              </div>
+              <div class="text-center px-3">
+                <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="arrow-right" aria-hidden="true" class="lucide lucide-arrow-right w-4 h-4 text-emerald-400 inline"><path d="M5 12h14"></path><path d="m12 5 7 7-7 7"></path></svg>
+                <div class="text-[9px] font-mono text-slate-400 mt-0.5">× 1,0872</div>
+              </div>
+              <div class="text-right">
+                <div class="text-[10px] text-emerald-400 font-mono uppercase font-bold">Nova Tarifa Homologada</div>
+                <div class="text-2xl font-mono-tabular font-extrabold text-emerald-400">R$ 9,37 <span class="text-xs font-normal text-slate-300">/km</span></div>
+              </div>
+            </div>
+            
+            <div class="text-[11px] text-slate-400 font-mono flex justify-between">
+              <span class="">Cálculo: R$ 8,62 × 1,0872 = 9,37166</span>
+              <span class="text-emerald-400">Arredondado: R$ 9,37</span>
+            </div>
+          </div>
+
+          <!-- Card Tarifa 2: Plataforma -->
+          <div class="p-4 rounded-lg bg-[#172030] border border-[#283548] flex flex-col justify-between">
+            <div class="flex items-center justify-between">
+              <div>
+                <span class="text-xs font-bold text-white uppercase tracking-tight">Transporte Plataforma</span>
+                <span class="block text-[11px] text-slate-400 font-mono">Cargas Gerais e Apoio Silvicultura</span>
+              </div>
+              <span class="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+                +R$ 0,53/km
+              </span>
+            </div>
+            
+            <div class="my-3 flex items-baseline justify-between pt-2 border-t border-[#283548]">
+              <div>
+                <div class="text-[10px] text-slate-400 font-mono uppercase">Tarifa Vigente (P0)</div>
+                <div class="text-base font-mono-tabular text-slate-300 line-through">R$ 6,10 /km</div>
+              </div>
+              <div class="text-center px-3">
+                <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="arrow-right" aria-hidden="true" class="lucide lucide-arrow-right w-4 h-4 text-emerald-400 inline"><path d="M5 12h14"></path><path d="m12 5 7 7-7 7"></path></svg>
+                <div class="text-[9px] font-mono text-slate-400 mt-0.5">× 1,0872</div>
+              </div>
+              <div class="text-right">
+                <div class="text-[10px] text-emerald-400 font-mono uppercase font-bold">Nova Tarifa Homologada</div>
+                <div class="text-2xl font-mono-tabular font-extrabold text-emerald-400">R$ 6,63 <span class="text-xs font-normal text-slate-300">/km</span></div>
+              </div>
+            </div>
+            
+            <div class="text-[11px] text-slate-400 font-mono flex justify-between">
+              <span class="">Cálculo: R$ 6,10 × 1,0872 = 6,63192</span>
+              <span class="text-emerald-400">Arredondado: R$ 6,63</span>
+            </div>
+          </div>
+
+        </div>
+      </div>
+    </section>
+
+    <!-- SENSITIVITY SIMULATION (Component 5) -->
+    <section class="bg-[#131923] border border-[#283548] rounded-lg p-5 shadow-sm space-y-4">
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div>
+          <h2 class="text-base font-bold text-white flex items-center gap-2">
+            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="sliders-horizontal" aria-hidden="true" class="lucide lucide-sliders-horizontal w-4 h-4 text-emerald-400"><path d="M10 5H3"></path><path d="M12 19H3"></path><path d="M14 3v4"></path><path d="M16 17v4"></path><path d="M21 12h-9"></path><path d="M21 19h-5"></path><path d="M21 5h-7"></path><path d="M8 10v4"></path><path d="M8 12H3"></path></svg>
+            Matriz Interativa de Simulação de Sensibilidade (Diesel vs Tarifas)
+          </h2>
+          <p class="text-xs text-slate-400 mt-0.5">
+            Simulador preditivo em tempo real para análises contratuais em variações de -10% até +30% do Diesel S-10.
+          </p>
+        </div>
+
+        <!-- Custom Slider Control -->
+        <div class="flex items-center gap-3 bg-[#1c2432] px-3.5 py-2 rounded-lg border border-[#283548]">
+          <span class="text-xs font-mono text-slate-400">Simulador Manual:</span>
+          <input type="range" id="dieselSlider" min="5.00" max="8.50" step="0.05" value="7.26" oninput="handleSliderChange(this.value)" class="w-32 accent-emerald-500 cursor-pointer">
+          <span id="sliderValueLabel" class="font-mono-tabular text-xs font-bold text-emerald-400">R$ 7,26/L</span>
+        </div>
+      </div>
+
+      <!-- Simulation Table -->
+      <div class="overflow-x-auto rounded border border-[#283548]">
+        <table class="w-full text-left border-collapse">
+          <thead>
+            <tr class="border-b border-[#283548] bg-[#1c2432] text-[10px] font-mono font-bold uppercase tracking-wider text-slate-400">
+              <th class="py-2.5 px-3">Cenário</th>
+              <th class="py-2.5 px-3">Preço P1 (R$/L)</th>
+              <th class="py-2.5 px-3">Variação Bruta (ΔD)</th>
+              <th class="py-2.5 px-3">Ponderada (+0,65%)</th>
+              <th class="py-2.5 px-3">Multiplicador</th>
+              <th class="py-2.5 px-3">Tarifa Prancha</th>
+              <th class="py-2.5 px-3">Tarifa Plataforma</th>
+              <th class="py-2.5 px-3 text-center">Gatilho (≥8%)</th>
+            </tr>
+          </thead>
+          <tbody id="sensitivityTableBody" class="divide-y divide-[#283548] text-xs font-mono-tabular"><tr class="hover:bg-[#1c2432]/40 transition-colors">
+          <td class="py-2.5 px-3 font-sans text-slate-300">
+            -10%
+          </td>
+          <td class="py-2.5 px-3 text-slate-200 font-bold">R$ 5.36</td>
+          <td class="py-2.5 px-3 text-emerald-400">-10.07%</td>
+          <td class="py-2.5 px-3 text-amber-300 font-bold">-3.08%</td>
+          <td class="py-2.5 px-3 text-slate-300">0.9692</td>
+          <td class="py-2.5 px-3 text-emerald-400 font-bold">R$ 8.35</td>
+          <td class="py-2.5 px-3 text-emerald-400 font-bold">R$ 5.91</td>
+          <td class="py-2.5 px-3 text-center"><span class="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-700 text-slate-300">Em Espera</span></td>
+        </tr><tr class="hover:bg-[#1c2432]/40 transition-colors">
+          <td class="py-2.5 px-3 font-sans text-slate-300">
+            -5%
+          </td>
+          <td class="py-2.5 px-3 text-slate-200 font-bold">R$ 5.66</td>
+          <td class="py-2.5 px-3 text-emerald-400">-5.03%</td>
+          <td class="py-2.5 px-3 text-amber-300 font-bold">-1.21%</td>
+          <td class="py-2.5 px-3 text-slate-300">0.9879</td>
+          <td class="py-2.5 px-3 text-emerald-400 font-bold">R$ 8.52</td>
+          <td class="py-2.5 px-3 text-emerald-400 font-bold">R$ 6.03</td>
+          <td class="py-2.5 px-3 text-center"><span class="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-700 text-slate-300">Em Espera</span></td>
+        </tr><tr class="hover:bg-[#1c2432]/40 transition-colors">
+          <td class="py-2.5 px-3 font-sans text-slate-300">
+            0% (Base)
+          </td>
+          <td class="py-2.5 px-3 text-slate-200 font-bold">R$ 5.96</td>
+          <td class="py-2.5 px-3 text-slate-200">0.00%</td>
+          <td class="py-2.5 px-3 text-amber-300 font-bold">0.65%</td>
+          <td class="py-2.5 px-3 text-slate-300">1.0065</td>
+          <td class="py-2.5 px-3 text-emerald-400 font-bold">R$ 8.68</td>
+          <td class="py-2.5 px-3 text-emerald-400 font-bold">R$ 6.14</td>
+          <td class="py-2.5 px-3 text-center"><span class="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-700 text-slate-300">Em Espera</span></td>
+        </tr><tr class="hover:bg-[#1c2432]/40 transition-colors">
+          <td class="py-2.5 px-3 font-sans text-slate-300">
+            +5%
+          </td>
+          <td class="py-2.5 px-3 text-slate-200 font-bold">R$ 6.26</td>
+          <td class="py-2.5 px-3 text-slate-200">5.03%</td>
+          <td class="py-2.5 px-3 text-amber-300 font-bold">2.51%</td>
+          <td class="py-2.5 px-3 text-slate-300">1.0251</td>
+          <td class="py-2.5 px-3 text-emerald-400 font-bold">R$ 8.84</td>
+          <td class="py-2.5 px-3 text-emerald-400 font-bold">R$ 6.25</td>
+          <td class="py-2.5 px-3 text-center"><span class="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-700 text-slate-300">Em Espera</span></td>
+        </tr><tr class="hover:bg-[#1c2432]/40 transition-colors">
+          <td class="py-2.5 px-3 font-sans text-slate-300">
+            +8% (Limiar)
+          </td>
+          <td class="py-2.5 px-3 text-slate-200 font-bold">R$ 6.44</td>
+          <td class="py-2.5 px-3 text-red-400 font-bold">8.05%</td>
+          <td class="py-2.5 px-3 text-amber-300 font-bold">3.63%</td>
+          <td class="py-2.5 px-3 text-slate-300">1.0363</td>
+          <td class="py-2.5 px-3 text-emerald-400 font-bold">R$ 8.93</td>
+          <td class="py-2.5 px-3 text-emerald-400 font-bold">R$ 6.32</td>
+          <td class="py-2.5 px-3 text-center"><span class="px-2 py-0.5 rounded text-[10px] font-bold bg-red-500/10 text-red-400 border border-red-500/30">DISPARADO</span></td>
+        </tr><tr class="hover:bg-[#1c2432]/40 transition-colors">
+          <td class="py-2.5 px-3 font-sans text-slate-300">
+            +10%
+          </td>
+          <td class="py-2.5 px-3 text-slate-200 font-bold">R$ 6.56</td>
+          <td class="py-2.5 px-3 text-red-400 font-bold">10.07%</td>
+          <td class="py-2.5 px-3 text-amber-300 font-bold">4.38%</td>
+          <td class="py-2.5 px-3 text-slate-300">1.0438</td>
+          <td class="py-2.5 px-3 text-emerald-400 font-bold">R$ 9.00</td>
+          <td class="py-2.5 px-3 text-emerald-400 font-bold">R$ 6.37</td>
+          <td class="py-2.5 px-3 text-center"><span class="px-2 py-0.5 rounded text-[10px] font-bold bg-red-500/10 text-red-400 border border-red-500/30">DISPARADO</span></td>
+        </tr><tr class="hover:bg-[#1c2432]/40 transition-colors">
+          <td class="py-2.5 px-3 font-sans text-slate-300">
+            +15%
+          </td>
+          <td class="py-2.5 px-3 text-slate-200 font-bold">R$ 6.85</td>
+          <td class="py-2.5 px-3 text-red-400 font-bold">14.93%</td>
+          <td class="py-2.5 px-3 text-amber-300 font-bold">6.18%</td>
+          <td class="py-2.5 px-3 text-slate-300">1.0618</td>
+          <td class="py-2.5 px-3 text-emerald-400 font-bold">R$ 9.15</td>
+          <td class="py-2.5 px-3 text-emerald-400 font-bold">R$ 6.48</td>
+          <td class="py-2.5 px-3 text-center"><span class="px-2 py-0.5 rounded text-[10px] font-bold bg-red-500/10 text-red-400 border border-red-500/30">DISPARADO</span></td>
+        </tr><tr class="hover:bg-[#1c2432]/40 transition-colors">
+          <td class="py-2.5 px-3 font-sans text-slate-300">
+            +20%
+          </td>
+          <td class="py-2.5 px-3 text-slate-200 font-bold">R$ 7.15</td>
+          <td class="py-2.5 px-3 text-red-400 font-bold">19.97%</td>
+          <td class="py-2.5 px-3 text-amber-300 font-bold">8.04%</td>
+          <td class="py-2.5 px-3 text-slate-300">1.0804</td>
+          <td class="py-2.5 px-3 text-emerald-400 font-bold">R$ 9.31</td>
+          <td class="py-2.5 px-3 text-emerald-400 font-bold">R$ 6.59</td>
+          <td class="py-2.5 px-3 text-center"><span class="px-2 py-0.5 rounded text-[10px] font-bold bg-red-500/10 text-red-400 border border-red-500/30">DISPARADO</span></td>
+        </tr><tr class="bg-emerald-500/10 font-bold border-l-2 border-emerald-500 transition-colors">
+          <td class="py-2.5 px-3 font-sans text-emerald-400 font-bold">
+            +21,81% (Real Atual)
+          </td>
+          <td class="py-2.5 px-3 text-slate-200 font-bold">R$ 7.26</td>
+          <td class="py-2.5 px-3 text-red-400 font-bold">21.81%</td>
+          <td class="py-2.5 px-3 text-amber-300 font-bold">8.72%</td>
+          <td class="py-2.5 px-3 text-slate-300">1.0872</td>
+          <td class="py-2.5 px-3 text-emerald-400 font-bold">R$ 9.37</td>
+          <td class="py-2.5 px-3 text-emerald-400 font-bold">R$ 6.63</td>
+          <td class="py-2.5 px-3 text-center"><span class="px-2 py-0.5 rounded text-[10px] font-bold bg-red-500/10 text-red-400 border border-red-500/30">DISPARADO</span></td>
+        </tr><tr class="hover:bg-[#1c2432]/40 transition-colors">
+          <td class="py-2.5 px-3 font-sans text-slate-300">
+            +25%
+          </td>
+          <td class="py-2.5 px-3 text-slate-200 font-bold">R$ 7.45</td>
+          <td class="py-2.5 px-3 text-red-400 font-bold">25.00%</td>
+          <td class="py-2.5 px-3 text-amber-300 font-bold">9.91%</td>
+          <td class="py-2.5 px-3 text-slate-300">1.0991</td>
+          <td class="py-2.5 px-3 text-emerald-400 font-bold">R$ 9.47</td>
+          <td class="py-2.5 px-3 text-emerald-400 font-bold">R$ 6.70</td>
+          <td class="py-2.5 px-3 text-center"><span class="px-2 py-0.5 rounded text-[10px] font-bold bg-red-500/10 text-red-400 border border-red-500/30">DISPARADO</span></td>
+        </tr><tr class="hover:bg-[#1c2432]/40 transition-colors">
+          <td class="py-2.5 px-3 font-sans text-slate-300">
+            +30%
+          </td>
+          <td class="py-2.5 px-3 text-slate-200 font-bold">R$ 7.75</td>
+          <td class="py-2.5 px-3 text-red-400 font-bold">30.03%</td>
+          <td class="py-2.5 px-3 text-amber-300 font-bold">11.77%</td>
+          <td class="py-2.5 px-3 text-slate-300">1.1177</td>
+          <td class="py-2.5 px-3 text-emerald-400 font-bold">R$ 9.63</td>
+          <td class="py-2.5 px-3 text-emerald-400 font-bold">R$ 6.82</td>
+          <td class="py-2.5 px-3 text-center"><span class="px-2 py-0.5 rounded text-[10px] font-bold bg-red-500/10 text-red-400 border border-red-500/30">DISPARADO</span></td>
+        </tr></tbody>
+        </table>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- MODAL DE HOMOLOGAÇÃO DA VIRADA (Supabase RPC Integration) -->
+  <div id="homologationModal" class="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm hidden items-center justify-center p-4">
+    <div class="bg-[#131923] border border-[#283548] rounded-xl max-w-xl w-full p-6 shadow-2xl space-y-5 animate-in fade-in zoom-in-95 duration-200">
+      
+      <!-- Modal Header -->
+      <div class="flex items-center justify-between pb-3 border-b border-[#283548]">
+        <div class="flex items-center gap-2.5">
+          <div class="p-2 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-emerald-400">
+            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="shield-alert" aria-hidden="true" class="lucide lucide-shield-alert w-5 h-5"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"></path><path d="M12 8v4"></path><path d="M12 16h.01"></path></svg>
+          </div>
+          <div>
+            <h3 class="text-base font-bold text-white">Homologação Atômica de Virada de Base</h3>
+            <p class="text-xs text-slate-400">Procedimento Supabase: <code class="text-emerald-400 font-mono">fn_homologar_reajuste</code></p>
+          </div>
+        </div>
+        <button onclick="closeHomologationModal()" class="text-slate-400 hover:text-white p-1 rounded">
+          <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="x" aria-hidden="true" class="lucide lucide-x w-5 h-5"><path d="M18 6 6 18"></path><path d="m6 6 12 12"></path></svg>
+        </button>
+      </div>
+
+      <!-- Modal Body -->
+      <div class="space-y-4 text-xs">
+        <div class="p-3.5 rounded-lg bg-red-500/10 border border-red-500/30 text-slate-300 space-y-1.5">
+          <div class="font-bold text-red-400 flex items-center gap-1.5">
+            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="alert-octagon" aria-hidden="true" class="lucide lucide-alert-octagon w-4 h-4"><path d="M12 16h.01"></path><path d="M12 8v4"></path><path d="M15.312 2a2 2 0 0 1 1.414.586l4.688 4.688A2 2 0 0 1 22 8.688v6.624a2 2 0 0 1-.586 1.414l-4.688 4.688a2 2 0 0 1-1.414.586H8.688a2 2 0 0 1-1.414-.586l-4.688-4.688A2 2 0 0 1 2 15.312V8.688a2 2 0 0 1 .586-1.414l4.688-4.688A2 2 0 0 1 8.688 2z"></path></svg>
+            Atenção: Ação Contratual Irreversível com Efeito Financeiro
+          </div>
+          <p class="text-[11px] leading-relaxed">
+            Ao confirmar a homologação, o sistema executará uma transação atômica no banco de dados atualizando o preço base vigente <strong>P0 para R$ 7,26</strong>, congelando o histórico retroativo e efetivando as novas tarifas de <strong>R$ 9,37 (Prancha)</strong> e <strong>R$ 6,63 (Plataforma)</strong> a partir da data de competência selecionada.
+          </p>
+        </div>
+
+        <div class="grid grid-cols-2 gap-3 bg-[#1c2432] p-3.5 rounded-lg border border-[#283548] font-mono-tabular">
+          <div>
+            <span class="text-slate-400 text-[10px] uppercase">Data de Eficácia Contratual</span>
+            <input type="date" value="2025-11-01" class="w-full mt-1 bg-[#131923] border border-[#283548] rounded px-2.5 py-1.5 text-white font-mono text-xs focus:border-emerald-500 focus:outline-none">
+          </div>
+          <div>
+            <span class="text-slate-400 text-[10px] uppercase">Operador Responsável</span>
+            <input type="text" readonly="" value="Gestão Contratual (GC)" class="w-full mt-1 bg-[#131923] border border-[#283548] rounded px-2.5 py-1.5 text-slate-300 font-mono text-xs">
+          </div>
+          <div>
+            <span class="text-slate-400 text-[10px] uppercase">Novo P0 Consolidado</span>
+            <div class="text-emerald-400 font-bold text-sm mt-1">R$ 7,26 /L</div>
+          </div>
+          <div>
+            <span class="text-slate-400 text-[10px] uppercase">Fator Aplicado</span>
+            <div class="text-white font-bold text-sm mt-1">1,0872 (+8,72%)</div>
+          </div>
+        </div>
+
+        <div>
+          <label class="block text-slate-300 font-medium mb-1">Justificativa / Parecer da Homologação</label>
+          <textarea rows="3" class="w-full bg-[#1c2432] border border-[#283548] rounded-lg p-2.5 text-white font-sans text-xs focus:border-emerald-500 focus:outline-none" placeholder="Ex: Homologação aprovada em conformidade com o aditivo da Cláusula 7ª referente à apuração ANP de Outubro/2025."></textarea>
+        </div>
+      </div>
+
+      <!-- Modal Footer -->
+      <div class="flex items-center justify-end gap-3 pt-3 border-t border-[#283548]">
+        <button onclick="closeHomologationModal()" class="px-4 py-2 rounded-md bg-[#1c2432] hover:bg-[#283548] text-slate-300 text-xs font-semibold">
+          Cancelar
+        </button>
+        <button id="btnConfirmHomologation" onclick="executeSupabaseHomologation()" class="px-4 py-2 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-2 glow-green">
+          <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="check" aria-hidden="true" class="lucide lucide-check w-4 h-4"><path d="M20 6 9 17l-5-5"></path></svg>
+          Confirmar e Virar Base P0
+        </button>
+      </div>
+
+    </div>
+  </div>
+
+  <!-- SCRIPT LOGIC (CALCULATION & SENSITIVITY MATRIX) -->
+  <script>
+    // Initialize Lucide Icons
+    lucide.createIcons();
+
+    const BASE_P0 = 5.96;
+    const CURRENT_P1 = 7.26;
+    const DIESEL_WEIGHT = 0.3702;
+    const ADD_COMPONENTS = 0.0065;
+    const BASE_PRANCHA = 8.62;
+    const BASE_PLATAFORMA = 6.10;
+
+    // Theme toggle support
+    function toggleTheme() {
+      const html = document.documentElement;
+      const sun = document.getElementById('themeSunIcon');
+      const moon = document.getElementById('themeMoonIcon');
+      
+      if (html.classList.contains('dark')) {
+        html.classList.remove('dark');
+        document.body.classList.replace('bg-[#0c1017]', 'bg-[#f8fafc]');
+        document.body.classList.replace('text-[#f8fafc]', 'text-[#0f172a]');
+        sun.classList.remove('hidden');
+        moon.classList.add('hidden');
+      } else {
+        html.classList.add('dark');
+        document.body.classList.replace('bg-[#f8fafc]', 'bg-[#0c1017]');
+        document.body.classList.replace('text-[#0f172a]', 'text-[#f8fafc]');
+        sun.classList.add('hidden');
+        moon.classList.remove('hidden');
+      }
+    }
+
+    function calculateScenario(p1Val) {
+      const deltaGross = (p1Val - BASE_P0) / BASE_P0;
+      const deltaWeighted = deltaGross * DIESEL_WEIGHT;
+      const deltaApproved = deltaWeighted + ADD_COMPONENTS;
+      const multiplier = Number((1 + deltaApproved).toFixed(4));
+      const ratePrancha = Number((BASE_PRANCHA * multiplier).toFixed(2));
+      const ratePlataforma = Number((BASE_PLATAFORMA * multiplier).toFixed(2));
+      const isTrigger = deltaGross >= 0.08;
+
+      return {
+        p1: p1Val,
+        deltaGross,
+        deltaApproved,
+        multiplier,
+        ratePrancha,
+        ratePlataforma,
+        isTrigger
+      };
+    }
+
+    // Populate Sensitivity Table
+    function renderSensitivityTable(highlightP1 = 7.26) {
+      const tbody = document.getElementById('sensitivityTableBody');
+      tbody.innerHTML = '';
+
+      const variations = [
+        { label: '-10%', pct: -0.10 },
+        { label: '-5%', pct: -0.05 },
+        { label: '0% (Base)', pct: 0.00 },
+        { label: '+5%', pct: 0.05 },
+        { label: '+8% (Limiar)', pct: 0.08 },
+        { label: '+10%', pct: 0.10 },
+        { label: '+15%', pct: 0.15 },
+        { label: '+20%', pct: 0.20 },
+        { label: '+21,81% (Real Atual)', pct: 0.218121 },
+        { label: '+25%', pct: 0.25 },
+        { label: '+30%', pct: 0.30 }
+      ];
+
+      variations.forEach(item => {
+        const simulatedP1 = Number((BASE_P0 * (1 + item.pct)).toFixed(2));
+        const res = calculateScenario(simulatedP1);
+        const isCurrentActive = Math.abs(simulatedP1 - highlightP1) < 0.05;
+
+        const row = document.createElement('tr');
+        row.className = isCurrentActive 
+          ? 'bg-emerald-500/10 font-bold border-l-2 border-emerald-500 transition-colors' 
+          : 'hover:bg-[#1c2432]/40 transition-colors';
+
+        const triggerBadge = res.isTrigger 
+          ? '<span class="px-2 py-0.5 rounded text-[10px] font-bold bg-red-500/10 text-red-400 border border-red-500/30">DISPARADO</span>'
+          : '<span class="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-700 text-slate-300">Em Espera</span>';
+
+        const grossColor = res.deltaGross >= 0 ? (res.deltaGross >= 0.08 ? 'text-red-400 font-bold' : 'text-slate-200') : 'text-emerald-400';
+
+        row.innerHTML = `
+          <td class="py-2.5 px-3 font-sans ${isCurrentActive ? 'text-emerald-400 font-bold' : 'text-slate-300'}">
+            ${item.label}
+          </td>
+          <td class="py-2.5 px-3 text-slate-200 font-bold">R$ ${simulatedP1.toFixed(2)}</td>
+          <td class="py-2.5 px-3 ${grossColor}">${(res.deltaGross * 100).toFixed(2)}%</td>
+          <td class="py-2.5 px-3 text-amber-300 font-bold">${(res.deltaApproved * 100).toFixed(2)}%</td>
+          <td class="py-2.5 px-3 text-slate-300">${res.multiplier.toFixed(4)}</td>
+          <td class="py-2.5 px-3 text-emerald-400 font-bold">R$ ${res.ratePrancha.toFixed(2)}</td>
+          <td class="py-2.5 px-3 text-emerald-400 font-bold">R$ ${res.ratePlataforma.toFixed(2)}</td>
+          <td class="py-2.5 px-3 text-center">${triggerBadge}</td>
+        `;
+
+        tbody.appendChild(row);
+      });
+    }
+
+    function handleSliderChange(val) {
+      const numVal = parseFloat(val);
+      document.getElementById('sliderValueLabel').textContent = `R$ ${numVal.toFixed(2)}/L`;
+      renderSensitivityTable(numVal);
+    }
+
+    // Modal Control
+    function openHomologationModal() {
+      document.getElementById('homologationModal').classList.remove('hidden');
+      document.getElementById('homologationModal').classList.add('flex');
+    }
+
+    function closeHomologationModal() {
+      document.getElementById('homologationModal').classList.add('hidden');
+      document.getElementById('homologationModal').classList.remove('flex');
+    }
+
+    // Supabase RPC Mock Action
+    function executeSupabaseHomologation() {
+      const btn = document.getElementById('btnConfirmHomologation');
+      btn.innerHTML = '<i data-lucide="loader-2" class="w-4 h-4 animate-spin"></i> Executando RPC...';
+      btn.disabled = true;
+
+      setTimeout(() => {
+        alert('✅ Sucesso! Procedure fn_homologar_reajuste executada atomicamente no Supabase.\nNovo P0 registrado: R$ 7,26/L.\nTarifas atualizadas para o ciclo seguinte.');
+        btn.innerHTML = '<i data-lucide="check" class="w-4 h-4"></i> Homologado!';
+        setTimeout(() => {
+          closeHomologationModal();
+          btn.innerHTML = '<i data-lucide="check" class="w-4 h-4"></i> Confirmar e Virar Base P0';
+          btn.disabled = false;
+        }, 1000);
+      }, 1200);
+    }
+
+    function exportToExcel() {
+      alert('📊 Exportando memória analítica para Excel (.xlsx) com fórmulas nativas SUM, MULT e referências absolutas da Eldorado Brasil.');
+    }
+
+    // Initial render
+    renderSensitivityTable(CURRENT_P1);
+  </script>
+
+
+
+
+
+</body></html>

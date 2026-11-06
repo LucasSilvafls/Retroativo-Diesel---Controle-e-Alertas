@@ -1,0 +1,597 @@
+'use client';
+
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import {
+  FileSpreadsheet,
+  Printer,
+  ShieldCheck,
+  TrendingUp,
+  AlertCircle,
+  FileCheck,
+  Coins,
+  Sliders,
+} from 'lucide-react';
+import {
+  ContractConfig,
+  ScenarioResult,
+  HomologationRecord,
+  RetroactiveSimulation,
+  AnpPriceRecord,
+} from '@/lib/types';
+import { Header } from '@/components/Header';
+import { ContractBanner } from '@/components/ContractBanner';
+import { KpiGrid } from '@/components/KpiGrid';
+import { CalculationMemory } from '@/components/CalculationMemory';
+import { SensitivityMatrix } from '@/components/SensitivityMatrix';
+import { RetroactiveCalculator } from '@/components/RetroactiveCalculator';
+import { HomologationModal } from '@/components/HomologationModal';
+import { AuditHistoryModal } from '@/components/AuditHistoryModal';
+import { ContractConfigModal } from '@/components/ContractConfigModal';
+import { PrintDossier } from '@/components/PrintDossier';
+import { AnpChart } from '@/components/AnpChart';
+import { AnpHistoryTable } from '@/components/AnpHistoryTable';
+import { ClientContractSwitcher } from '@/components/ClientContractSwitcher';
+import { INITIAL_ANP_HISTORY } from '@/lib/anpHistoryData';
+import { ENTERPRISE_CONTRACTS } from '@/lib/contractsData';
+import { exportContractToExcel } from '@/lib/excelExport';
+
+const INITIAL_CONFIG: ContractConfig = ENTERPRISE_CONTRACTS[0];
+
+const INITIAL_RETRO_ENTRIES: RetroactiveSimulation[] = [
+  { periodMonth: 'Julho/2025', kmPrancha: 32500, kmPlataforma: 44200 },
+  { periodMonth: 'Agosto/2025', kmPrancha: 35800, kmPlataforma: 48900 },
+  { periodMonth: 'Setembro/2025', kmPrancha: 38100, kmPlataforma: 52400 },
+  { periodMonth: 'Outubro/2025', kmPrancha: 41300, kmPlataforma: 56100 },
+];
+
+const INITIAL_AUDIT_LOG: HomologationRecord[] = [
+  {
+    id: 'HOM-2025-06',
+    homologatedAt: '30/06/2025 14:20',
+    effectiveDate: '2025-07-01',
+    operator: 'Gestão Contratual (GC)',
+    previousP0: 5.48,
+    newP0: 5.96,
+    deltaGrossPercent: 8.75,
+    deltaApprovedPercent: 3.89,
+    multiplier: 1.0389,
+    newRatePrancha: 8.62,
+    newRatePlataforma: 6.1,
+    notes: 'Virada semestral conforme cláusula de repactuação ordinária do frete florestal.',
+    status: 'Efetivado',
+    procedureCode: 'fn_homologar_reajuste_v1',
+  },
+];
+
+export default function ReajusteTarifarioPage() {
+  const [activeTab, setActiveTab] = useState<'cockpit' | 'anp-history'>('cockpit');
+  const [theme, setTheme] = useState<'dark' | 'light'>('dark');
+  const [config, setConfig] = useState<ContractConfig>(INITIAL_CONFIG);
+  const [sliderP1, setSliderP1] = useState<number>(INITIAL_CONFIG.currentP1);
+  const [isRefreshingAnp, setIsRefreshingAnp] = useState(false);
+  const [isHomologationModalOpen, setIsHomologationModalOpen] = useState(false);
+  const [isHistoryModalOpen, setIsHistoryModalOpen] = useState(false);
+  const [isConfigModalOpen, setIsConfigModalOpen] = useState(false);
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [retroEntries, setRetroEntries] = useState<RetroactiveSimulation[]>(INITIAL_RETRO_ENTRIES);
+  const [homologationRecords, setHomologationRecords] =
+    useState<HomologationRecord[]>(INITIAL_AUDIT_LOG);
+  const [anpData, setAnpData] = useState<AnpPriceRecord[]>(INITIAL_ANP_HISTORY);
+  const [selectedAnpId, setSelectedAnpId] = useState<string | undefined>('anp-2025-10');
+
+  // Sync theme with document element
+  useEffect(() => {
+    const root = document.documentElement;
+    if (theme === 'dark') {
+      root.classList.add('dark');
+    } else {
+      root.classList.remove('dark');
+    }
+  }, [theme]);
+
+  const toggleTheme = useCallback(() => {
+    setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
+  }, []);
+
+  const showToast = useCallback((msg: string) => {
+    setToastMessage(msg);
+    setTimeout(() => setToastMessage(null), 3500);
+  }, []);
+
+  // Compute scenario helper
+  const computeScenario = useCallback(
+    (p1Val: number, label = ''): ScenarioResult => {
+      const deltaGross = (p1Val - config.baseP0) / config.baseP0;
+      const deltaWeighted = deltaGross * config.dieselWeight;
+      const deltaApproved = deltaWeighted + config.additionalComponents;
+      const multiplier = Number((1 + deltaApproved).toFixed(4));
+      const ratePrancha = Number((config.tariffs.prancha.baseRate * multiplier).toFixed(2));
+      const ratePlataforma = Number(
+        (config.tariffs.plataforma.baseRate * multiplier).toFixed(2)
+      );
+      const diffPrancha = Number((ratePrancha - config.tariffs.prancha.baseRate).toFixed(2));
+      const diffPlataforma = Number(
+        (ratePlataforma - config.tariffs.plataforma.baseRate).toFixed(2)
+      );
+      const isTrigger = deltaGross >= config.triggerThreshold;
+
+      return {
+        label: label || `R$ ${p1Val.toFixed(2)}`,
+        p1: p1Val,
+        deltaGross,
+        deltaWeighted,
+        deltaApproved,
+        multiplier,
+        ratePrancha,
+        ratePlataforma,
+        diffPrancha,
+        diffPlataforma,
+        isTrigger,
+      };
+    },
+    [config]
+  );
+
+  // Active scenario based on the slider/current P1
+  const activeScenario = useMemo(() => {
+    return computeScenario(sliderP1, 'Cenário Ativo');
+  }, [computeScenario, sliderP1]);
+
+  // Official scenario for the formal P1 (R$ 7.26)
+  const officialScenario = useMemo(() => {
+    return computeScenario(config.currentP1, '+21,81% (Real Atual)');
+  }, [computeScenario, config.currentP1]);
+
+  // Sensitivity list table
+  const sensitivityList = useMemo(() => {
+    const variations = [
+      { label: '-10%', pct: -0.1 },
+      { label: '-5%', pct: -0.05 },
+      { label: '0% (Base)', pct: 0.0 },
+      { label: '+5%', pct: 0.05 },
+      { label: '+8% (Limiar)', pct: 0.08 },
+      { label: '+10%', pct: 0.1 },
+      { label: '+15%', pct: 0.15 },
+      { label: '+20%', pct: 0.2 },
+      { label: '+21,81% (Real Atual)', pct: 0.218121 },
+      { label: '+25%', pct: 0.25 },
+      { label: '+30%', pct: 0.3 },
+    ];
+
+    return variations.map((item) => {
+      const simulatedP1 = Number((config.baseP0 * (1 + item.pct)).toFixed(2));
+      return computeScenario(simulatedP1, item.label);
+    });
+  }, [computeScenario, config.baseP0]);
+
+  // Totals for retroactive calculations
+  const totalsRetro = useMemo(() => {
+    const totalKmPrancha = retroEntries.reduce((acc, curr) => acc + curr.kmPrancha, 0);
+    const totalKmPlataforma = retroEntries.reduce((acc, curr) => acc + curr.kmPlataforma, 0);
+    const retroPrancha = totalKmPrancha * activeScenario.diffPrancha;
+    const retroPlataforma = totalKmPlataforma * activeScenario.diffPlataforma;
+    const totalRetro = retroPrancha + retroPlataforma;
+
+    return {
+      totalKmPrancha,
+      totalKmPlataforma,
+      retroPrancha,
+      retroPlataforma,
+      totalRetro,
+    };
+  }, [retroEntries, activeScenario]);
+
+  // Refresh ANP simulation
+  const handleRefreshAnp = useCallback(() => {
+    setIsRefreshingAnp(true);
+    setTimeout(() => {
+      setIsRefreshingAnp(false);
+      showToast('Sincronização ANP atualizada com sucesso. Boletim MS Ref: 15/10/2025.');
+    }, 1000);
+  }, [showToast]);
+
+  // Reset slider to official P1
+  const handleResetOfficial = useCallback(() => {
+    setSliderP1(config.currentP1);
+    showToast(`Parâmetro P1 restaurado para o apurado oficial: R$ ${config.currentP1.toFixed(2)}/L.`);
+  }, [config.currentP1, showToast]);
+
+  // Export to Excel (with all 4 sheets including ANP history)
+  const handleExportExcel = useCallback(() => {
+    exportContractToExcel(
+      config,
+      activeScenario,
+      sensitivityList,
+      retroEntries,
+      totalsRetro,
+      anpData
+    );
+    showToast(
+      'Planilha Excel (.xlsx) gerada com sucesso com abas de Memória, Sensibilidade, Retroativo e Histórico ANP.'
+    );
+  }, [config, activeScenario, sensitivityList, retroEntries, totalsRetro, anpData, showToast]);
+
+  // Handle ANP Record Selection to load price into memory
+  const handleSelectAnpRecord = useCallback(
+    (record: AnpPriceRecord) => {
+      setSelectedAnpId(record.id);
+      setSliderP1(record.dieselS10Price);
+      showToast(
+        `Preço ANP de ${record.period} (R$ ${record.dieselS10Price.toFixed(2)}/L - ΔD ${record.deltaPercent.toFixed(2)}%) carregado no simulador.`
+      );
+    },
+    [showToast]
+  );
+
+  // Handle adding custom ANP record
+  const handleAddAnpRecord = useCallback(
+    (record: AnpPriceRecord) => {
+      setAnpData((prev) => [record, ...prev]);
+      showToast(`Nova coleta ANP (${record.period}) adicionada ao histórico.`);
+    },
+    [showToast]
+  );
+
+  // Print Dossier
+  const handlePrintDossier = useCallback(() => {
+    window.print();
+  }, []);
+
+  // Handle Homologation Success
+  const handleHomologationSuccess = useCallback(
+    (details: { effectiveDate: string; operator: string; notes: string }) => {
+      const newRec: HomologationRecord = {
+        id: `HOM-${new Date().getFullYear()}-${String(homologationRecords.length + 1).padStart(2, '0')}`,
+        homologatedAt: new Date().toLocaleString('pt-BR'),
+        effectiveDate: details.effectiveDate,
+        operator: details.operator,
+        previousP0: config.baseP0,
+        newP0: activeScenario.p1,
+        deltaGrossPercent: activeScenario.deltaGross * 100,
+        deltaApprovedPercent: activeScenario.deltaApproved * 100,
+        multiplier: activeScenario.multiplier,
+        newRatePrancha: activeScenario.ratePrancha,
+        newRatePlataforma: activeScenario.ratePlataforma,
+        notes: details.notes,
+        status: 'Efetivado',
+        procedureCode: 'fn_homologar_reajuste',
+      };
+
+      setHomologationRecords((prev) => [newRec, ...prev]);
+
+      // Update baseline P0 to new value
+      setConfig((prev) => ({
+        ...prev,
+        baseP0: activeScenario.p1,
+        baseDate: details.effectiveDate,
+        status: 'Homologado',
+        tariffs: {
+          prancha: {
+            ...prev.tariffs.prancha,
+            baseRate: activeScenario.ratePrancha,
+          },
+          plataforma: {
+            ...prev.tariffs.plataforma,
+            baseRate: activeScenario.ratePlataforma,
+          },
+        },
+      }));
+
+      showToast(
+        `Base homologada com sucesso! Novo P0: R$ ${activeScenario.p1.toFixed(2)}/L com eficácia a partir de ${details.effectiveDate}.`
+      );
+    },
+    [activeScenario, config.baseP0, homologationRecords.length, showToast]
+  );
+
+  // Reset to initial test base
+  const handleResetToInitialBase = useCallback(() => {
+    setConfig(INITIAL_CONFIG);
+    setSliderP1(INITIAL_CONFIG.currentP1);
+    setIsHistoryModalOpen(false);
+    showToast('Base P0 restaurada para R$ 5,96/L para novas simulações de gatilho.');
+  }, [showToast]);
+
+  // Handle switching enterprise contract
+  const handleSelectContract = useCallback(
+    (newContract: ContractConfig) => {
+      setConfig(newContract);
+      setSliderP1(newContract.currentP1);
+      showToast(
+        `Contrato alterado para ${newContract.client} (${newContract.contractNumber}). Base P0: R$ ${newContract.baseP0.toFixed(2)}/L.`
+      );
+    },
+    [showToast]
+  );
+
+  // Handle custom contract parameter changes from modal
+  const handleSaveContract = useCallback(
+    (updatedContract: ContractConfig) => {
+      setConfig(updatedContract);
+      setSliderP1(updatedContract.currentP1);
+      showToast(
+        `Parâmetros atualizados para ${updatedContract.client}. Novo P0: R$ ${updatedContract.baseP0.toFixed(2)}/L · Limiar: ${(updatedContract.triggerThreshold * 100).toFixed(2)}%.`
+      );
+    },
+    [showToast]
+  );
+
+  // Handle reset to default enterprise configuration
+  const handleResetContractToDefault = useCallback(() => {
+    const defaultMatched =
+      ENTERPRISE_CONTRACTS.find(
+        (c) => c.contractNumber === config.contractNumber || c.id === config.id
+      ) || ENTERPRISE_CONTRACTS[0];
+    setConfig(defaultMatched);
+    setSliderP1(defaultMatched.currentP1);
+    showToast(`Parâmetros restaurados para o padrão de ${defaultMatched.client}.`);
+  }, [config.contractNumber, config.id, showToast]);
+
+  return (
+    <div className="min-h-screen bg-slate-100 dark:bg-[#0c1017] text-slate-900 dark:text-[#f8fafc] transition-colors duration-200">
+      {/* Toast Notification */}
+      {toastMessage && (
+        <div className="fixed bottom-5 right-5 z-50 bg-slate-900 dark:bg-emerald-950 text-white border border-slate-700 dark:border-emerald-500/50 rounded-xl px-4 py-3 text-xs shadow-2xl flex items-center gap-2.5 animate-in slide-in-from-bottom-3 duration-200">
+          <FileCheck className="w-4 h-4 text-emerald-400 shrink-0" />
+          <span>{toastMessage}</span>
+        </div>
+      )}
+
+      {/* TOP HEADER */}
+      <Header
+        config={config}
+        theme={theme}
+        onToggleTheme={toggleTheme}
+        onRefreshAnp={handleRefreshAnp}
+        isRefreshingAnp={isRefreshingAnp}
+        onOpenHistory={() => setIsHistoryModalOpen(true)}
+        onOpenAnpTracker={() => setActiveTab('anp-history')}
+      />
+
+      {/* MAIN SCREEN (Hidden on print) */}
+      <main className="no-print max-w-[1680px] mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
+        {/* BREADCRUMB & INTRO HEADER */}
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-2">
+          <div>
+            <div className="flex items-center gap-2 text-xs font-mono text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-1 flex-wrap">
+              <span>Contratos</span>
+              <span>&gt;</span>
+              <ClientContractSwitcher
+                contracts={ENTERPRISE_CONTRACTS}
+                currentContract={config}
+                onSelectContract={handleSelectContract}
+                onOpenSettings={() => setIsConfigModalOpen(true)}
+              />
+              <span>&gt;</span>
+              <span>Gatilho de Reajuste & Retroativo</span>
+            </div>
+
+            <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white flex items-center gap-3 flex-wrap">
+              <span>Memória de Cálculo & Homologação de Reajuste</span>
+              {activeScenario.isTrigger ? (
+                <span className="px-2.5 py-0.5 rounded text-xs font-bold font-mono uppercase bg-red-500/10 text-red-600 dark:text-red-400 border border-red-500/30 flex items-center gap-1.5 glow-red">
+                  <span className="w-1.5 h-1.5 rounded-full bg-red-500 animate-ping"></span>
+                  Gatilho Disparado ({(activeScenario.deltaGross * 100).toFixed(2)}% ≥{' '}
+                  {(config.triggerThreshold * 100).toFixed(2)}%)
+                </span>
+              ) : (
+                <span className="px-2.5 py-0.5 rounded text-xs font-bold font-mono uppercase bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 flex items-center gap-1.5">
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
+                  Limiar em Conformidade ({(activeScenario.deltaGross * 100).toFixed(2)}% &lt;{' '}
+                  {(config.triggerThreshold * 100).toFixed(2)}%)
+                </span>
+              )}
+            </h1>
+
+            <p className="text-sm text-slate-600 dark:text-slate-400 mt-1 max-w-4xl">
+              Apuração contínua de variação do Diesel S-10 (ANP MS) versus Preço Base Vigente
+              acordado contratualmente. Geração de relatórios executivos e memórias analíticas.
+            </p>
+          </div>
+
+          {/* Action Group */}
+          <div className="flex items-center gap-2 flex-wrap">
+            <button
+              onClick={() => setIsConfigModalOpen(true)}
+              className="flex-1 sm:flex-none justify-center px-3 py-2 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 border border-emerald-500/40 text-emerald-700 dark:text-emerald-300 text-xs font-bold flex items-center gap-1.5 transition-all shadow-xs cursor-pointer min-h-[38px]"
+              title="Definir Empresa, Tarifas, Contrato e Regra de Gatilho"
+            >
+              <Sliders className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              <span>Painel de Parâmetros</span>
+            </button>
+
+            <button
+              onClick={handleExportExcel}
+              className="flex-1 sm:flex-none justify-center px-3 py-2 rounded-lg bg-white dark:bg-[#131923] hover:bg-slate-50 dark:hover:bg-[#1c2432] border border-slate-300 dark:border-[#283548] text-slate-700 dark:text-slate-200 text-xs font-medium flex items-center gap-1.5 transition-all shadow-xs min-h-[38px]"
+            >
+              <FileSpreadsheet className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              <span className="hidden sm:inline">Exportar Excel (.xlsx)</span>
+              <span className="sm:hidden">Excel</span>
+            </button>
+
+            <button
+              onClick={handlePrintDossier}
+              className="hidden sm:flex px-3 py-2 rounded-lg bg-white dark:bg-[#131923] hover:bg-slate-50 dark:hover:bg-[#1c2432] border border-slate-300 dark:border-[#283548] text-slate-700 dark:text-slate-200 text-xs font-medium items-center gap-1.5 transition-all shadow-xs min-h-[38px]"
+            >
+              <Printer className="w-4 h-4 text-slate-500 dark:text-slate-400 shrink-0" />
+              <span>Imprimir</span>
+            </button>
+
+            <button
+              onClick={() => setIsHomologationModalOpen(true)}
+              className="w-full sm:w-auto justify-center px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs flex items-center gap-2 transition-all glow-green shadow-md active:scale-95 min-h-[38px]"
+            >
+              <ShieldCheck className="w-4 h-4 shrink-0" />
+              <span>Homologar Virada de Base</span>
+            </button>
+          </div>
+        </div>
+
+        {/* PRIMARY VIEW TABS - Scrollable on mobile without truncation */}
+        <div className="flex items-center gap-2 border-b border-slate-200 dark:border-[#283548] pb-1 overflow-x-auto no-scrollbar -mx-4 sm:mx-0 px-4 sm:px-0">
+          <button
+            onClick={() => setActiveTab('cockpit')}
+            className={`px-3 sm:px-4 py-2.5 rounded-lg text-xs font-bold flex items-center gap-2 transition-all cursor-pointer whitespace-nowrap shrink-0 min-h-[40px] ${
+              activeTab === 'cockpit'
+                ? 'bg-white dark:bg-[#131923] text-emerald-600 dark:text-emerald-400 border border-slate-300 dark:border-[#283548] shadow-xs'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            <ShieldCheck className="w-4 h-4 shrink-0" />
+            <span>Cockpit: Memória & Tarifas</span>
+            <span
+              className={`px-1.5 py-0.5 rounded text-[10px] font-mono ${
+                activeScenario.isTrigger
+                  ? 'bg-red-500/10 text-red-600 dark:text-red-400'
+                  : 'bg-emerald-500/10 text-emerald-600'
+              }`}
+            >
+              {activeScenario.isTrigger ? 'Gatilho' : 'Limiar OK'}
+            </span>
+          </button>
+
+          <button
+            onClick={() => setActiveTab('anp-history')}
+            className={`px-3 sm:px-4 py-2.5 rounded-lg text-xs font-bold flex items-center gap-2 transition-all cursor-pointer whitespace-nowrap shrink-0 min-h-[40px] ${
+              activeTab === 'anp-history'
+                ? 'bg-white dark:bg-[#131923] text-emerald-600 dark:text-emerald-400 border border-slate-300 dark:border-[#283548] shadow-xs'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            <TrendingUp className="w-4 h-4 shrink-0" />
+            <span>Histórico ANP & Gráfico</span>
+            <span className="px-1.5 py-0.5 rounded text-[10px] font-mono font-bold bg-red-500/15 text-red-600 dark:text-red-400 border border-red-500/30">
+              11 Gatilhos
+            </span>
+          </button>
+        </div>
+
+        {/* TAB 1: COCKPIT DE HOMOLOGAÇÃO & MEMÓRIA */}
+        {activeTab === 'cockpit' && (
+          <div className="space-y-6">
+            {/* Quick-Jump Informational Banner to ANP Chart */}
+            <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-[#131923] border border-slate-200 dark:border-[#283548] flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+              <div className="flex items-center gap-2 text-slate-700 dark:text-slate-300">
+                <span className="w-2 h-2 rounded-full bg-emerald-500 pulse-live"></span>
+                <span>
+                  <strong>Série Histórica de Preços da ANP:</strong> Foram mapeados{' '}
+                  <strong className="text-red-600 dark:text-red-400">11 meses de disparo de gatilho (≥8%)</strong>{' '}
+                  em Mato Grosso do Sul, com pico de <strong>+21,81% em Out/2025</strong>.
+                </span>
+              </div>
+              <button
+                onClick={() => setActiveTab('anp-history')}
+                className="text-emerald-600 dark:text-emerald-400 font-semibold hover:underline flex items-center gap-1 shrink-0 cursor-pointer"
+              >
+                <span>Acessar Gráfico Evolutivo & Planilhas</span>
+                <span>→</span>
+              </button>
+            </div>
+
+            {/* CONTRACT BANNER */}
+            <ContractBanner
+              config={config}
+              scenario={activeScenario}
+              onOpenSettings={() => setIsConfigModalOpen(true)}
+            />
+
+            {/* KPI TRIGGER GRID */}
+            <KpiGrid config={config} scenario={activeScenario} />
+
+            {/* CALCULATION MEMORY TABLE & TARIFF CARDS */}
+            <CalculationMemory config={config} scenario={activeScenario} />
+
+            {/* RETROACTIVE CALCULATOR / INVOICE RECONCILIATION */}
+            <RetroactiveCalculator
+              scenario={activeScenario}
+              entries={retroEntries}
+              onUpdateEntries={setRetroEntries}
+            />
+
+            {/* SENSITIVITY SIMULATION MATRIX */}
+            <SensitivityMatrix
+              sliderValue={sliderP1}
+              onSliderChange={setSliderP1}
+              onResetOfficial={handleResetOfficial}
+              officialP1={config.currentP1}
+              sensitivityList={sensitivityList}
+              activeScenario={activeScenario}
+            />
+          </div>
+        )}
+
+        {/* TAB 2: HISTÓRICO ANP & GRÁFICO DE GATILHOS */}
+        {activeTab === 'anp-history' && (
+          <div className="space-y-6">
+            {/* Active Simulation Notice when loaded from ANP */}
+            <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+              <div className="text-emerald-800 dark:text-emerald-300">
+                <span>
+                  Ponto de Preço Atualmente no Simulador:{' '}
+                  <strong className="font-mono text-sm">R$ {sliderP1.toFixed(2)}/L</strong>{' '}
+                  (Variação:{' '}
+                  <strong className="font-mono">
+                    {activeScenario.deltaGross >= 0 ? '+' : ''}
+                    {(activeScenario.deltaGross * 100).toFixed(2)}%
+                  </strong>{' '}
+                  ·{' '}
+                  {activeScenario.isTrigger ? 'Gatilho Disparado' : 'Dentro do Limiar'})
+                </span>
+              </div>
+              <button
+                onClick={() => setActiveTab('cockpit')}
+                className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs transition-colors shrink-0 cursor-pointer"
+              >
+                Abrir na Memória de Cálculo →
+              </button>
+            </div>
+
+            {/* INTERACTIVE CHART */}
+            <AnpChart
+              data={anpData}
+              onSelectRecord={handleSelectAnpRecord}
+              selectedRecordId={selectedAnpId}
+            />
+
+            {/* ANALYTICAL ANP TABLE */}
+            <AnpHistoryTable
+              data={anpData}
+              onSelectRecord={handleSelectAnpRecord}
+              onAddRecord={handleAddAnpRecord}
+              selectedRecordId={selectedAnpId}
+              currentBaseP0={config.baseP0}
+            />
+          </div>
+        )}
+      </main>
+
+      {/* PRINT-ONLY DOSSIER */}
+      <PrintDossier config={config} scenario={activeScenario} retroEntries={retroEntries} />
+
+      {/* HOMOLOGATION MODAL */}
+      <HomologationModal
+        isOpen={isHomologationModalOpen}
+        onClose={() => setIsHomologationModalOpen(false)}
+        scenario={activeScenario}
+        onHomologateSuccess={handleHomologationSuccess}
+      />
+
+      {/* AUDIT HISTORY MODAL */}
+      <AuditHistoryModal
+        isOpen={isHistoryModalOpen}
+        onClose={() => setIsHistoryModalOpen(false)}
+        records={homologationRecords}
+        onResetToInitialBase={handleResetToInitialBase}
+      />
+
+      {/* CONTRACT CONFIGURATION & TRIGGER PARAMETER PANEL */}
+      <ContractConfigModal
+        isOpen={isConfigModalOpen}
+        onClose={() => setIsConfigModalOpen(false)}
+        contract={config}
+        onSaveContract={handleSaveContract}
+        onResetToDefault={handleResetContractToDefault}
+      />
+    </div>
+  );
+}

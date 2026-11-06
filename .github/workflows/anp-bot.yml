@@ -1,0 +1,83 @@
+name: Robô Extrator ANP - Monitoramento Semanal de Diesel
+
+on:
+  schedule:
+    # Execução automática toda segunda-feira às 12:00 UTC (09:00 Horário de Brasília / 08:00 MS)
+    # A ANP atualiza a série semanal entre sexta-feira à noite e segunda-feira de manhã.
+    - cron: '0 12 * * 1'
+
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Modo de Execução do Robô'
+        required: true
+        default: 'auto'
+        type: choice
+        options:
+          - auto
+          - online
+          - status
+      dry_run:
+        description: 'Modo Simulação (Dry-Run: não grava no banco)'
+        required: false
+        default: false
+        type: boolean
+      estado:
+        description: 'Estado da Pesquisa (UF ou Nome Completo)'
+        required: false
+        default: 'MATO GROSSO DO SUL'
+        type: string
+      produto:
+        description: 'Produto a Monitorar'
+        required: false
+        default: 'OLEO DIESEL S10'
+        type: string
+
+jobs:
+  extract-and-evaluate:
+    name: Extração ANP & Avaliação de Gatilhos
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    env:
+      NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
+      NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.NEXT_PUBLIC_SUPABASE_ANON_KEY }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      ANP_DATA_SOURCE_URL: ${{ secrets.ANP_DATA_SOURCE_URL || 'https://www.gov.br/anp/pt-br/centrais-de-conteudo/dados-abertos/arquivos/shpc/dsas/ca/ca-ultimas-semanas.csv' }}
+      PYTHONUNBUFFERED: "1"
+
+    steps:
+      - name: 📥 Clonar Repositório
+        uses: actions/checkout@v4
+
+      - name: 🐍 Configurar Ambiente Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: 📦 Instalar Dependências do Robô
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r bot/requirements.txt
+
+      - name: ⛽ Executar Robô Extrator ANP
+        id: run_bot
+        run: |
+          MODE="${{ inputs.mode || 'auto' }}"
+          ESTADO="${{ inputs.estado || 'MATO GROSSO DO SUL' }}"
+          PRODUTO="${{ inputs.produto || 'OLEO DIESEL S10' }}"
+          
+          CMD="python bot/extract_anp.py --mode $MODE --estado \"$ESTADO\" --produto \"$PRODUTO\" --check-gatilho"
+          
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            CMD="$CMD --dry-run"
+          fi
+          
+          echo "Executando: $CMD"
+          eval $CMD
+
+      - name: 📊 Notificação de Conclusão
+        if: always()
+        run: |
+          echo "Status da execução: ${{ job.status }}"

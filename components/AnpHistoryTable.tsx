@@ -1,0 +1,449 @@
+'use client';
+
+import React, { useState, useMemo } from 'react';
+import {
+  Search,
+  Flame,
+  Plus,
+  ArrowRight,
+  FileSpreadsheet,
+  AlertTriangle,
+  CheckCircle,
+  X,
+  Check,
+} from 'lucide-react';
+import { AnpPriceRecord } from '@/lib/types';
+import * as XLSX from 'xlsx';
+
+interface AnpHistoryTableProps {
+  data: AnpPriceRecord[];
+  onSelectRecord: (record: AnpPriceRecord) => void;
+  onAddRecord: (record: AnpPriceRecord) => void;
+  selectedRecordId?: string;
+  currentBaseP0: number;
+}
+
+export function AnpHistoryTable({
+  data,
+  onSelectRecord,
+  onAddRecord,
+  selectedRecordId,
+  currentBaseP0,
+}: AnpHistoryTableProps) {
+  const [search, setSearch] = useState('');
+  const [selectedYear, setSelectedYear] = useState<string>('all');
+  const [onlyTriggers, setOnlyTriggers] = useState(false);
+  const [isAddModalOpen, setIsAddModalOpen] = useState(false);
+
+  // New Record Form State
+  const [newPeriod, setNewPeriod] = useState('Dez/2025');
+  const [newPrice, setNewPrice] = useState('7.35');
+  const [newMinPrice, setNewMinPrice] = useState('7.10');
+  const [newMaxPrice, setNewMaxPrice] = useState('7.60');
+  const [newBaseP0, setNewBaseP0] = useState(currentBaseP0.toFixed(2));
+  const [newNotes, setNewNotes] = useState('Nova coleta da planilha semanal da ANP.');
+  const [newSheetSource, setNewSheetSource] = useState('Boletim ANP MS Dez/2025');
+
+  // Filtered dataset
+  const filteredRecords = useMemo(() => {
+    return data.filter((item) => {
+      // Year filter
+      if (selectedYear !== 'all' && item.year.toString() !== selectedYear) {
+        return false;
+      }
+      // Trigger filter
+      if (onlyTriggers && !item.triggerFired) {
+        return false;
+      }
+      // Search text
+      if (search.trim()) {
+        const query = search.toLowerCase();
+        const matchesPeriod = item.period.toLowerCase().includes(query);
+        const matchesNotes = item.notes.toLowerCase().includes(query);
+        const matchesSheet = item.sourceSheet.toLowerCase().includes(query);
+        return matchesPeriod || matchesNotes || matchesSheet;
+      }
+      return true;
+    });
+  }, [data, selectedYear, onlyTriggers, search]);
+
+  // Export ANP Table to standalone Excel
+  const handleExportAnpExcel = () => {
+    const wb = XLSX.utils.book_new();
+    const rows = [
+      ['HISTÓRICO DE PREÇOS ANP DIESEL S-10 - CASAGRANDE & ELDORADO BRASIL'],
+      ['Praça / Região:', 'Mato Grosso do Sul (MS) / Três Lagoas'],
+      ['Data da Exportação:', new Date().toLocaleDateString('pt-BR')],
+      [],
+      [
+        'Período',
+        'Ano',
+        'Mês',
+        'Diesel S-10 Médio (R$/L)',
+        'Mínimo (R$/L)',
+        'Máximo (R$/L)',
+        'Preço Base Contrato P0 (R$/L)',
+        'Variação ΔD (%)',
+        'Status do Gatilho',
+        'Planilha / Boletim Fonte',
+        'Notas e Homologações',
+      ],
+      ...data.map((d) => [
+        d.period,
+        d.year,
+        d.month,
+        d.dieselS10Price.toFixed(2),
+        d.minPrice.toFixed(2),
+        d.maxPrice.toFixed(2),
+        d.contractBaseP0.toFixed(2),
+        `${d.deltaPercent.toFixed(2)}%`,
+        d.triggerFired ? 'GATILHO DISPARADO (≥8%)' : 'DENTRO DO LIMIAR',
+        d.sourceSheet,
+        d.notes,
+      ]),
+    ];
+
+    const ws = XLSX.utils.aoa_to_sheet(rows);
+    XLSX.utils.book_append_sheet(wb, ws, 'Preços_ANP_Diesel');
+    XLSX.writeFile(wb, `Planilha_Historico_ANP_Diesel_S10_${new Date().toISOString().slice(0, 10)}.xlsx`);
+  };
+
+  const handleSaveNewRecord = (e: React.FormEvent) => {
+    e.preventDefault();
+    const priceNum = parseFloat(newPrice);
+    const baseP0Num = parseFloat(newBaseP0) || currentBaseP0;
+    const delta = ((priceNum - baseP0Num) / baseP0Num) * 100;
+    const isTrigger = delta >= 8.0;
+
+    const record: AnpPriceRecord = {
+      id: `anp-${Date.now()}`,
+      period: newPeriod.trim(),
+      year: parseInt(newPeriod.split('/')[1]) || new Date().getFullYear(),
+      month: 12,
+      region: 'Mato Grosso do Sul (MS)',
+      subRegion: 'Três Lagoas / Leste MS',
+      dieselS10Price: priceNum,
+      minPrice: parseFloat(newMinPrice) || priceNum * 0.97,
+      maxPrice: parseFloat(newMaxPrice) || priceNum * 1.04,
+      contractBaseP0: baseP0Num,
+      deltaPercent: Number(delta.toFixed(2)),
+      triggerFired: isTrigger,
+      notes: newNotes,
+      sourceSheet: newSheetSource,
+    };
+
+    onAddRecord(record);
+    setIsAddModalOpen(false);
+  };
+
+  return (
+    <section className="bg-white dark:bg-[#131923] border border-slate-200 dark:border-[#283548] rounded-xl p-5 shadow-sm space-y-4 transition-colors">
+      {/* Header and Action Buttons */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div>
+          <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+            <FileSpreadsheet className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+            Tabela Analítica das Planilhas de Preços da ANP
+          </h2>
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+            Registro estruturado de todas as semanas e meses apurados da ANP com status de gatilho
+            e notas de auditoria.
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2 flex-wrap">
+          <button
+            onClick={handleExportAnpExcel}
+            className="px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-[#1c2432] hover:bg-slate-200 dark:hover:bg-[#283548] border border-slate-300 dark:border-[#283548] text-slate-700 dark:text-slate-200 text-xs font-medium flex items-center gap-1.5 transition-all shadow-xs"
+          >
+            <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+            <span>Exportar Planilha ANP</span>
+          </button>
+
+          <button
+            onClick={() => setIsAddModalOpen(true)}
+            className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-1.5 shadow-xs transition-all"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>Inserir Preço ANP</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Filter and Search Bar */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
+        {/* Search */}
+        <div className="relative flex-1 max-w-md">
+          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+          <input
+            type="text"
+            placeholder="Buscar por mês, boletim ou parecer (ex: Out/2025, safra, gatilho)..."
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            className="w-full bg-slate-50 dark:bg-[#1c2432] border border-slate-300 dark:border-[#283548] rounded-lg pl-9 pr-3 py-1.5 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:border-emerald-500 focus:outline-hidden"
+          />
+        </div>
+
+        {/* Year & Trigger Filters */}
+        <div className="flex items-center gap-3 flex-wrap">
+          <div className="flex items-center gap-1 text-xs">
+            <span className="text-slate-500 dark:text-slate-400 text-[11px]">Ano:</span>
+            <select
+              value={selectedYear}
+              onChange={(e) => setSelectedYear(e.target.value)}
+              className="bg-slate-50 dark:bg-[#1c2432] border border-slate-300 dark:border-[#283548] rounded-lg px-2.5 py-1 text-xs text-slate-800 dark:text-white focus:border-emerald-500 focus:outline-hidden"
+            >
+              <option value="all">Todos os Anos</option>
+              <option value="2025">Ano 2025</option>
+              <option value="2024">Ano 2024</option>
+            </select>
+          </div>
+
+          <label className="flex items-center gap-1.5 text-xs text-slate-700 dark:text-slate-300 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={onlyTriggers}
+              onChange={(e) => setOnlyTriggers(e.target.checked)}
+              className="rounded accent-red-500 w-3.5 h-3.5 cursor-pointer"
+            />
+            <span className="flex items-center gap-1 font-semibold text-red-600 dark:text-red-400">
+              <Flame className="w-3.5 h-3.5" />
+              Apenas Gatilhos Disparados (≥ 8%)
+            </span>
+          </label>
+        </div>
+      </div>
+
+      {/* Table */}
+      <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-[#283548]">
+        <table className="w-full text-left border-collapse">
+          <thead>
+            <tr className="border-b border-slate-200 dark:border-[#283548] bg-slate-100 dark:bg-[#1c2432] text-[10px] font-mono font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              <th className="py-2.5 px-3">Período / Mês</th>
+              <th className="py-2.5 px-3">Preço Médio ANP</th>
+              <th className="py-2.5 px-3">Faixa Mín / Máx</th>
+              <th className="py-2.5 px-3">Base Contrato (P0)</th>
+              <th className="py-2.5 px-3">Variação Bruta (ΔD)</th>
+              <th className="py-2.5 px-3 text-center">Status do Gatilho</th>
+              <th className="py-2.5 px-3">Origem / Boletim</th>
+              <th className="py-2.5 px-3 text-right">Ação</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-200 dark:divide-[#283548] text-xs font-mono-tabular">
+            {filteredRecords.length === 0 ? (
+              <tr>
+                <td colSpan={8} className="py-8 text-center text-slate-500 text-xs">
+                  Nenhum registro encontrado para os filtros selecionados.
+                </td>
+              </tr>
+            ) : (
+              filteredRecords.map((item) => {
+                const isSelected = selectedRecordId === item.id;
+                return (
+                  <tr
+                    key={item.id}
+                    className={`transition-colors ${
+                      isSelected
+                        ? 'bg-emerald-500/10 font-bold border-l-4 border-emerald-500'
+                        : item.triggerFired
+                        ? 'hover:bg-red-500/5 dark:hover:bg-[#1c2432]/60'
+                        : 'hover:bg-slate-50 dark:hover:bg-[#1c2432]/40'
+                    }`}
+                  >
+                    <td className="py-2.5 px-3 font-sans font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                      {item.triggerFired && (
+                        <Flame className="w-3.5 h-3.5 text-red-500 shrink-0" />
+                      )}
+                      <span>{item.period}</span>
+                    </td>
+                    <td className="py-2.5 px-3 text-emerald-600 dark:text-emerald-400 font-bold">
+                      R$ {item.dieselS10Price.toFixed(2)} /L
+                    </td>
+                    <td className="py-2.5 px-3 text-slate-500 dark:text-slate-400 text-[11px]">
+                      R$ {item.minPrice.toFixed(2)} - R$ {item.maxPrice.toFixed(2)}
+                    </td>
+                    <td className="py-2.5 px-3 text-slate-700 dark:text-slate-300">
+                      R$ {item.contractBaseP0.toFixed(2)} /L
+                    </td>
+                    <td
+                      className={`py-2.5 px-3 font-bold ${
+                        item.triggerFired
+                          ? 'text-red-600 dark:text-red-400'
+                          : 'text-emerald-600 dark:text-emerald-400'
+                      }`}
+                    >
+                      {item.deltaPercent >= 0 ? '+' : ''}
+                      {item.deltaPercent.toFixed(2)}%
+                    </td>
+                    <td className="py-2.5 px-3 text-center">
+                      {item.triggerFired ? (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-red-500/10 text-red-600 dark:text-red-400 border border-red-500/30">
+                          <AlertTriangle className="w-3 h-3" />
+                          DISPARADO (≥ 8%)
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300">
+                          <CheckCircle className="w-3 h-3 text-slate-500" />
+                          Limiar OK
+                        </span>
+                      )}
+                    </td>
+                    <td className="py-2.5 px-3 font-sans text-slate-500 dark:text-slate-400 text-[11px]">
+                      <span className="block truncate max-w-[200px]" title={item.notes}>
+                        {item.sourceSheet}
+                      </span>
+                    </td>
+                    <td className="py-2.5 px-3 text-right">
+                      <button
+                        onClick={() => onSelectRecord(item)}
+                        className="px-2.5 py-1 rounded bg-slate-100 dark:bg-[#1c2432] hover:bg-emerald-600 hover:text-white dark:hover:bg-emerald-600 text-slate-700 dark:text-slate-300 text-[11px] font-medium transition-all inline-flex items-center gap-1 shadow-2xs"
+                        title="Carregar preço deste mês na Memória de Cálculo e Simulador"
+                      >
+                        <span>Simular</span>
+                        <ArrowRight className="w-3 h-3" />
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })
+            )}
+          </tbody>
+        </table>
+      </div>
+
+      {/* Modal for adding manual ANP price */}
+      {isAddModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-4">
+          <form
+            onSubmit={handleSaveNewRecord}
+            className="bg-white dark:bg-[#131923] border border-slate-200 dark:border-[#283548] rounded-xl max-w-lg w-full p-6 shadow-2xl space-y-4"
+          >
+            <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-[#283548]">
+              <h3 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                <Plus className="w-4 h-4 text-emerald-500" />
+                Inserir Nova Coleta de Preço da ANP
+              </h3>
+              <button
+                type="button"
+                onClick={() => setIsAddModalOpen(false)}
+                className="text-slate-400 hover:text-white"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3 text-xs">
+              <div>
+                <label className="block text-slate-600 dark:text-slate-400 mb-1">
+                  Mês / Período (Ex: Dez/2025)
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={newPeriod}
+                  onChange={(e) => setNewPeriod(e.target.value)}
+                  className="w-full bg-slate-50 dark:bg-[#1c2432] border border-slate-300 dark:border-[#283548] rounded-lg px-2.5 py-1.5 text-slate-900 dark:text-white font-mono text-xs focus:border-emerald-500 focus:outline-hidden"
+                />
+              </div>
+
+              <div>
+                <label className="block text-slate-600 dark:text-slate-400 mb-1">
+                  Preço Médio Diesel S-10 (R$/L)
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  required
+                  value={newPrice}
+                  onChange={(e) => setNewPrice(e.target.value)}
+                  className="w-full bg-slate-50 dark:bg-[#1c2432] border border-slate-300 dark:border-[#283548] rounded-lg px-2.5 py-1.5 text-slate-900 dark:text-white font-mono text-xs focus:border-emerald-500 focus:outline-hidden"
+                />
+              </div>
+
+              <div>
+                <label className="block text-slate-600 dark:text-slate-400 mb-1">
+                  Preço Mínimo Coletado (R$/L)
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  value={newMinPrice}
+                  onChange={(e) => setNewMinPrice(e.target.value)}
+                  className="w-full bg-slate-50 dark:bg-[#1c2432] border border-slate-300 dark:border-[#283548] rounded-lg px-2.5 py-1.5 text-slate-900 dark:text-white font-mono text-xs focus:border-emerald-500 focus:outline-hidden"
+                />
+              </div>
+
+              <div>
+                <label className="block text-slate-600 dark:text-slate-400 mb-1">
+                  Preço Máximo Coletado (R$/L)
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  value={newMaxPrice}
+                  onChange={(e) => setNewMaxPrice(e.target.value)}
+                  className="w-full bg-slate-50 dark:bg-[#1c2432] border border-slate-300 dark:border-[#283548] rounded-lg px-2.5 py-1.5 text-slate-900 dark:text-white font-mono text-xs focus:border-emerald-500 focus:outline-hidden"
+                />
+              </div>
+
+              <div>
+                <label className="block text-slate-600 dark:text-slate-400 mb-1">
+                  Preço Base P0 Vigente (R$/L)
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  required
+                  value={newBaseP0}
+                  onChange={(e) => setNewBaseP0(e.target.value)}
+                  className="w-full bg-slate-50 dark:bg-[#1c2432] border border-slate-300 dark:border-[#283548] rounded-lg px-2.5 py-1.5 text-slate-900 dark:text-white font-mono text-xs focus:border-emerald-500 focus:outline-hidden"
+                />
+              </div>
+
+              <div>
+                <label className="block text-slate-600 dark:text-slate-400 mb-1">
+                  Identificação do Boletim ANP
+                </label>
+                <input
+                  type="text"
+                  value={newSheetSource}
+                  onChange={(e) => setNewSheetSource(e.target.value)}
+                  className="w-full bg-slate-50 dark:bg-[#1c2432] border border-slate-300 dark:border-[#283548] rounded-lg px-2.5 py-1.5 text-slate-900 dark:text-white font-mono text-xs focus:border-emerald-500 focus:outline-hidden"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-slate-600 dark:text-slate-400 text-xs mb-1">
+                Observações de Auditoria
+              </label>
+              <textarea
+                rows={2}
+                value={newNotes}
+                onChange={(e) => setNewNotes(e.target.value)}
+                className="w-full bg-slate-50 dark:bg-[#1c2432] border border-slate-300 dark:border-[#283548] rounded-lg p-2 text-xs text-slate-900 dark:text-white focus:border-emerald-500 focus:outline-hidden"
+              ></textarea>
+            </div>
+
+            <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-slate-200 dark:border-[#283548]">
+              <button
+                type="button"
+                onClick={() => setIsAddModalOpen(false)}
+                className="px-4 py-2 rounded-lg bg-slate-100 dark:bg-[#1c2432] text-slate-700 dark:text-slate-300 text-xs font-semibold"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-1.5 glow-green"
+              >
+                <Check className="w-4 h-4" />
+                <span>Salvar Registro</span>
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+    </section>
+  );
+}

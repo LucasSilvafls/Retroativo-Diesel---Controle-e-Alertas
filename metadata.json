@@ -1,0 +1,6 @@
+{
+  "name": "Retroativo Automático - Reajuste Tarifário Eldorado Brasil",
+  "description": "Sistema de apuração contínua de variação de combustível ANP Diesel S-10, disparo de gatilho contratual, memória de cálculo analítica e homologação de virada de base para Eldorado Brasil Celulose.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
