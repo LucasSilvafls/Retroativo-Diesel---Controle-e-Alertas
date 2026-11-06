@@ -35,6 +35,12 @@ import { INITIAL_ANP_HISTORY } from '@/lib/anpHistoryData';
 import { ENTERPRISE_CONTRACTS } from '@/lib/contractsData';
 import { exportContractToExcel } from '@/lib/excelExport';
 import { getTriggerMonthsFromAnp, buildSyncedRetroEntries } from '@/lib/anpUtils';
+import {
+  STORAGE_KEYS,
+  getStoredItem,
+  setStoredItem,
+  mergeContractsWithDefaults,
+} from '@/lib/storage';
 
 const INITIAL_CONFIG: ContractConfig = ENTERPRISE_CONTRACTS[0];
 
@@ -81,8 +87,88 @@ export default function ReajusteTarifarioPage() {
     useState<HomologationRecord[]>(INITIAL_AUDIT_LOG);
   const [anpData, setAnpData] = useState<AnpPriceRecord[]>(INITIAL_ANP_HISTORY);
   const [selectedAnpId, setSelectedAnpId] = useState<string | undefined>('anp-2026-w44');
+  const [isHydrated, setIsHydrated] = useState(false);
+  const [retroEntriesByContract, setRetroEntriesByContract] = useState<
+    Record<string, RetroactiveSimulation[]>
+  >({});
 
-  // Sync theme with document element
+  // Hydrate states from localStorage on client mount
+  useEffect(() => {
+    try {
+      // 1. Theme
+      const storedTheme = getStoredItem<'dark' | 'light'>(STORAGE_KEYS.THEME, 'dark');
+      setTheme(storedTheme);
+
+      // 2. Contracts (merged with defaults)
+      const storedContracts = getStoredItem<ContractConfig[]>(
+        STORAGE_KEYS.CONTRACTS,
+        ENTERPRISE_CONTRACTS
+      );
+      const mergedContracts = mergeContractsWithDefaults(storedContracts);
+      setContracts(mergedContracts);
+
+      // 3. Active Contract
+      const storedActiveId = getStoredItem<string>(
+        STORAGE_KEYS.ACTIVE_CONTRACT_ID,
+        mergedContracts[0]?.id || 'ct-eldorado'
+      );
+      const activeContract =
+        mergedContracts.find((c) => c.id === storedActiveId) ||
+        mergedContracts[0] ||
+        INITIAL_CONFIG;
+      setConfig(activeContract);
+
+      // 4. Slider P1
+      const storedSliderP1 = getStoredItem<number>(
+        STORAGE_KEYS.SLIDER_P1,
+        activeContract.currentP1
+      );
+      setSliderP1(storedSliderP1);
+
+      // 5. ANP History Data
+      const storedAnp = getStoredItem<AnpPriceRecord[]>(
+        STORAGE_KEYS.ANP_DATA,
+        INITIAL_ANP_HISTORY
+      );
+      setAnpData(storedAnp);
+
+      // 6. Homologation Records
+      const storedHomologations = getStoredItem<HomologationRecord[]>(
+        STORAGE_KEYS.HOMOLOGATION_RECORDS,
+        INITIAL_AUDIT_LOG
+      );
+      setHomologationRecords(storedHomologations);
+
+      // 7. Retroactive entries map per contract
+      const storedRetroMap = getStoredItem<Record<string, RetroactiveSimulation[]>>(
+        STORAGE_KEYS.RETRO_ENTRIES_BY_CONTRACT,
+        {}
+      );
+      setRetroEntriesByContract(storedRetroMap);
+
+      const contractKey =
+        activeContract.id || activeContract.contractNumber || activeContract.client;
+      const savedEntries = storedRetroMap[contractKey];
+
+      const initialTriggers = getTriggerMonthsFromAnp(
+        storedAnp,
+        activeContract.baseP0,
+        activeContract.triggerThreshold
+      );
+
+      if (savedEntries && savedEntries.length > 0) {
+        setRetroEntries(savedEntries);
+      } else {
+        setRetroEntries(buildSyncedRetroEntries(initialTriggers));
+      }
+    } catch (err) {
+      console.warn('Falha ao hidratar do localStorage:', err);
+    } finally {
+      setIsHydrated(true);
+    }
+  }, []);
+
+  // Sync theme with document element and localStorage
   useEffect(() => {
     const root = document.documentElement;
     if (theme === 'dark') {
@@ -90,7 +176,10 @@ export default function ReajusteTarifarioPage() {
     } else {
       root.classList.remove('dark');
     }
-  }, [theme]);
+    if (isHydrated) {
+      setStoredItem(STORAGE_KEYS.THEME, theme);
+    }
+  }, [theme, isHydrated]);
 
   const toggleTheme = useCallback(() => {
     setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
@@ -140,13 +229,20 @@ export default function ReajusteTarifarioPage() {
     return computeScenario(sliderP1, 'Cenário Ativo');
   }, [computeScenario, sliderP1]);
 
-  // Official scenario for the formal P1 (R$ 7.26)
+  // Official scenario for the formal P1
   const officialScenario = useMemo(() => {
-    return computeScenario(config.currentP1, '+21,81% (Real Atual)');
-  }, [computeScenario, config.currentP1]);
+    const currentDeltaPct =
+      config.baseP0 > 0 ? (config.currentP1 - config.baseP0) / config.baseP0 : 0.218121;
+    const currentDeltaLabel = `${currentDeltaPct >= 0 ? '+' : ''}${(currentDeltaPct * 100).toFixed(2)}% (Real Atual)`;
+    return computeScenario(config.currentP1, currentDeltaLabel);
+  }, [computeScenario, config.baseP0, config.currentP1]);
 
   // Sensitivity list table
   const sensitivityList = useMemo(() => {
+    const currentDeltaPct =
+      config.baseP0 > 0 ? (config.currentP1 - config.baseP0) / config.baseP0 : 0.218121;
+    const currentDeltaLabel = `${currentDeltaPct >= 0 ? '+' : ''}${(currentDeltaPct * 100).toFixed(2)}% (Real Atual)`;
+
     const variations = [
       { label: '-10%', pct: -0.1 },
       { label: '-5%', pct: -0.05 },
@@ -156,7 +252,7 @@ export default function ReajusteTarifarioPage() {
       { label: '+10%', pct: 0.1 },
       { label: '+15%', pct: 0.15 },
       { label: '+20%', pct: 0.2 },
-      { label: '+21,81% (Real Atual)', pct: 0.218121 },
+      { label: currentDeltaLabel, pct: currentDeltaPct },
       { label: '+25%', pct: 0.25 },
       { label: '+30%', pct: 0.3 },
     ];
@@ -165,7 +261,7 @@ export default function ReajusteTarifarioPage() {
       const simulatedP1 = Number((config.baseP0 * (1 + item.pct)).toFixed(2));
       return computeScenario(simulatedP1, item.label);
     });
-  }, [computeScenario, config.baseP0]);
+  }, [computeScenario, config.baseP0, config.currentP1]);
 
   // Totals for retroactive calculations
   const totalsRetro = useMemo(() => {
@@ -229,7 +325,9 @@ export default function ReajusteTarifarioPage() {
 
         setAnpData((prev) => {
           const filtered = prev.filter((p) => !p.period.includes(dataFimFormatada));
-          return [newAnpItem, ...filtered];
+          const next = [newAnpItem, ...filtered];
+          setStoredItem(STORAGE_KEYS.ANP_DATA, next);
+          return next;
         });
 
         showToast(data.message || `Sincronizado com sucesso: R$ ${newPrice.toFixed(2)}/L`);
@@ -246,8 +344,15 @@ export default function ReajusteTarifarioPage() {
   // Reset slider to official P1
   const handleResetOfficial = useCallback(() => {
     setSliderP1(config.currentP1);
+    setStoredItem(STORAGE_KEYS.SLIDER_P1, config.currentP1);
     showToast(`Parâmetro P1 restaurado para o apurado oficial: R$ ${config.currentP1.toFixed(2)}/L.`);
   }, [config.currentP1, showToast]);
+
+  // Handle slider changes
+  const handleSliderChange = useCallback((val: number) => {
+    setSliderP1(val);
+    setStoredItem(STORAGE_KEYS.SLIDER_P1, val);
+  }, []);
 
   // Export to Excel (with all 4 sheets including ANP history)
   const handleExportExcel = useCallback(() => {
@@ -269,6 +374,7 @@ export default function ReajusteTarifarioPage() {
     (record: AnpPriceRecord) => {
       setSelectedAnpId(record.id);
       setSliderP1(record.dieselS10Price);
+      setStoredItem(STORAGE_KEYS.SLIDER_P1, record.dieselS10Price);
       showToast(
         `Preço ANP de ${record.period} (R$ ${record.dieselS10Price.toFixed(2)}/L - ΔD ${record.deltaPercent.toFixed(2)}%) carregado no simulador.`
       );
@@ -279,7 +385,11 @@ export default function ReajusteTarifarioPage() {
   // Handle adding custom ANP record
   const handleAddAnpRecord = useCallback(
     (record: AnpPriceRecord) => {
-      setAnpData((prev) => [record, ...prev]);
+      setAnpData((prev) => {
+        const next = [record, ...prev];
+        setStoredItem(STORAGE_KEYS.ANP_DATA, next);
+        return next;
+      });
       showToast(`Nova coleta ANP (${record.period}) adicionada ao histórico.`);
     },
     [showToast]
@@ -310,31 +420,50 @@ export default function ReajusteTarifarioPage() {
         procedureCode: 'fn_homologar_reajuste',
       };
 
-      setHomologationRecords((prev) => [newRec, ...prev]);
+      const updatedHomologations = [newRec, ...homologationRecords];
+      setHomologationRecords(updatedHomologations);
+      setStoredItem(STORAGE_KEYS.HOMOLOGATION_RECORDS, updatedHomologations);
 
       // Update baseline P0 to new value
-      setConfig((prev) => ({
-        ...prev,
+      const updatedConfig: ContractConfig = {
+        ...config,
         baseP0: activeScenario.p1,
         baseDate: details.effectiveDate,
         status: 'Homologado',
         tariffs: {
           prancha: {
-            ...prev.tariffs.prancha,
+            ...config.tariffs.prancha,
             baseRate: activeScenario.ratePrancha,
           },
           plataforma: {
-            ...prev.tariffs.plataforma,
+            ...config.tariffs.plataforma,
             baseRate: activeScenario.ratePlataforma,
           },
         },
-      }));
+      };
+
+      setConfig(updatedConfig);
+      setStoredItem(STORAGE_KEYS.ACTIVE_CONFIG, updatedConfig);
+
+      setContracts((prev) => {
+        const next = prev.map((c) => {
+          const isMatch =
+            (c.id && updatedConfig.id && c.id === updatedConfig.id) ||
+            (c.contractNumber &&
+              updatedConfig.contractNumber &&
+              c.contractNumber === updatedConfig.contractNumber) ||
+            c.client === updatedConfig.client;
+          return isMatch ? updatedConfig : c;
+        });
+        setStoredItem(STORAGE_KEYS.CONTRACTS, next);
+        return next;
+      });
 
       showToast(
         `Base homologada com sucesso! Novo P0: R$ ${activeScenario.p1.toFixed(2)}/L com eficácia a partir de ${details.effectiveDate}.`
       );
     },
-    [activeScenario, config.baseP0, homologationRecords.length, showToast]
+    [activeScenario, config, homologationRecords, showToast]
   );
 
   // Reset to initial test base
@@ -347,26 +476,62 @@ export default function ReajusteTarifarioPage() {
       INITIAL_CONFIG.baseP0,
       INITIAL_CONFIG.triggerThreshold
     );
-    setRetroEntries((prev) => buildSyncedRetroEntries(initialTriggers, prev));
+    const synced = buildSyncedRetroEntries(initialTriggers);
+    setRetroEntries(synced);
+
+    setStoredItem(STORAGE_KEYS.ACTIVE_CONFIG, INITIAL_CONFIG);
+    setStoredItem(STORAGE_KEYS.ACTIVE_CONTRACT_ID, INITIAL_CONFIG.id || '');
+    setStoredItem(STORAGE_KEYS.SLIDER_P1, INITIAL_CONFIG.currentP1);
+
+    const contractKey =
+      INITIAL_CONFIG.id || INITIAL_CONFIG.contractNumber || INITIAL_CONFIG.client;
+    setRetroEntriesByContract((prev) => {
+      const next = { ...prev, [contractKey]: synced };
+      setStoredItem(STORAGE_KEYS.RETRO_ENTRIES_BY_CONTRACT, next);
+      return next;
+    });
+
     showToast('Base P0 restaurada para R$ 5,96/L para novas simulações de gatilho.');
   }, [anpData, showToast]);
 
   // Handle switching enterprise contract
   const handleSelectContract = useCallback(
     (newContract: ContractConfig) => {
+      const prevKey = config.id || config.contractNumber || config.client;
+      const nextKey = newContract.id || newContract.contractNumber || newContract.client;
+
+      const updatedRetroMap = {
+        ...retroEntriesByContract,
+        [prevKey]: retroEntries,
+      };
+
       setConfig(newContract);
       setSliderP1(newContract.currentP1);
+
       const newTriggerMonths = getTriggerMonthsFromAnp(
         anpData,
         newContract.baseP0,
         newContract.triggerThreshold
       );
-      setRetroEntries((prev) => buildSyncedRetroEntries(newTriggerMonths, prev));
+
+      const targetRetro =
+        updatedRetroMap[nextKey] && updatedRetroMap[nextKey].length > 0
+          ? updatedRetroMap[nextKey]
+          : buildSyncedRetroEntries(newTriggerMonths);
+
+      setRetroEntries(targetRetro);
+      setRetroEntriesByContract(updatedRetroMap);
+
+      setStoredItem(STORAGE_KEYS.ACTIVE_CONTRACT_ID, newContract.id || '');
+      setStoredItem(STORAGE_KEYS.ACTIVE_CONFIG, newContract);
+      setStoredItem(STORAGE_KEYS.SLIDER_P1, newContract.currentP1);
+      setStoredItem(STORAGE_KEYS.RETRO_ENTRIES_BY_CONTRACT, updatedRetroMap);
+
       showToast(
         `Contrato alterado para ${newContract.client}${newContract.contractNumber ? ` (${newContract.contractNumber})` : ''}. Base P0: R$ ${newContract.baseP0.toFixed(2)}/L.`
       );
     },
-    [anpData, showToast]
+    [config, retroEntries, retroEntriesByContract, anpData, showToast]
   );
 
   // Meses com gatilho detectados pelo sistema (ordenados cronologicamente)
@@ -389,22 +554,51 @@ export default function ReajusteTarifarioPage() {
   const handleSyncRetroWithTriggers = useCallback(() => {
     const synced = buildSyncedRetroEntries(triggerMonths, retroEntries);
     setRetroEntries(synced);
+
+    const contractKey = config.id || config.contractNumber || config.client;
+    setRetroEntriesByContract((prev) => {
+      const next = { ...prev, [contractKey]: synced };
+      setStoredItem(STORAGE_KEYS.RETRO_ENTRIES_BY_CONTRACT, next);
+      return next;
+    });
+
     showToast(
       `Competências sincronizadas com os ${triggerMonths.length} meses em que os gatilhos ocorreram.`
     );
-  }, [triggerMonths, retroEntries, showToast]);
+  }, [triggerMonths, retroEntries, config, showToast]);
 
   // Zerar quilometragens de todas as competências
   const handleClearAllKm = useCallback(() => {
-    setRetroEntries((prev) =>
-      prev.map((e) => ({
-        ...e,
-        kmPrancha: 0,
-        kmPlataforma: 0,
-      }))
-    );
+    const cleared = retroEntries.map((e) => ({
+      ...e,
+      kmPrancha: 0,
+      kmPlataforma: 0,
+    }));
+    setRetroEntries(cleared);
+
+    const contractKey = config.id || config.contractNumber || config.client;
+    setRetroEntriesByContract((prev) => {
+      const next = { ...prev, [contractKey]: cleared };
+      setStoredItem(STORAGE_KEYS.RETRO_ENTRIES_BY_CONTRACT, next);
+      return next;
+    });
+
     showToast('Quilometragens de todas as competências foram zeradas.');
-  }, [showToast]);
+  }, [retroEntries, config, showToast]);
+
+  // Handle direct updates to retroactive table entries
+  const handleUpdateRetroEntries = useCallback(
+    (newEntries: RetroactiveSimulation[]) => {
+      setRetroEntries(newEntries);
+      const contractKey = config.id || config.contractNumber || config.client;
+      setRetroEntriesByContract((prev) => {
+        const next = { ...prev, [contractKey]: newEntries };
+        setStoredItem(STORAGE_KEYS.RETRO_ENTRIES_BY_CONTRACT, next);
+        return next;
+      });
+    },
+    [config]
+  );
 
   // Live contract parameter changes while editing in modal
   const handleLiveUpdateContract = useCallback(
@@ -430,22 +624,46 @@ export default function ReajusteTarifarioPage() {
     (updatedContract: ContractConfig) => {
       setConfig(updatedContract);
       setSliderP1(updatedContract.currentP1);
-      setContracts((prev) =>
-        prev.map((c) => {
-          const isMatch =
-            (c.id && updatedContract.id && c.id === updatedContract.id) ||
-            (c.contractNumber &&
-              updatedContract.contractNumber &&
-              c.contractNumber === updatedContract.contractNumber) ||
-            c.client === updatedContract.client;
-          return isMatch ? updatedContract : c;
-        })
+
+      const updatedContracts = contracts.map((c) => {
+        const isMatch =
+          (c.id && updatedContract.id && c.id === updatedContract.id) ||
+          (c.contractNumber &&
+            updatedContract.contractNumber &&
+            c.contractNumber === updatedContract.contractNumber) ||
+          c.client === updatedContract.client;
+        return isMatch ? updatedContract : c;
+      });
+      setContracts(updatedContracts);
+
+      // Recalcular meses de disparo com os novos parâmetros contratuais
+      const newTriggerMonths = getTriggerMonthsFromAnp(
+        anpData,
+        updatedContract.baseP0,
+        updatedContract.triggerThreshold
       );
+      const syncedRetro = buildSyncedRetroEntries(newTriggerMonths, retroEntries);
+      setRetroEntries(syncedRetro);
+
+      // Persistir permanentemente no localStorage para sobreviver a recarregamento da página
+      const contractKey =
+        updatedContract.id || updatedContract.contractNumber || updatedContract.client;
+      setStoredItem(STORAGE_KEYS.CONTRACTS, updatedContracts);
+      setStoredItem(STORAGE_KEYS.ACTIVE_CONTRACT_ID, updatedContract.id || '');
+      setStoredItem(STORAGE_KEYS.ACTIVE_CONFIG, updatedContract);
+      setStoredItem(STORAGE_KEYS.SLIDER_P1, updatedContract.currentP1);
+
+      setRetroEntriesByContract((prev) => {
+        const next = { ...prev, [contractKey]: syncedRetro };
+        setStoredItem(STORAGE_KEYS.RETRO_ENTRIES_BY_CONTRACT, next);
+        return next;
+      });
+
       showToast(
-        `Parâmetros atualizados para ${updatedContract.client}. Novo P0: R$ ${updatedContract.baseP0.toFixed(2)}/L · Limiar: ${(updatedContract.triggerThreshold * 100).toFixed(2)}%.`
+        `Parâmetros atualizados e salvos com sucesso para ${updatedContract.client}. Novo P0: R$ ${updatedContract.baseP0.toFixed(2)}/L · Limiar: ${(updatedContract.triggerThreshold * 100).toFixed(2)}%.`
       );
     },
-    [showToast]
+    [contracts, anpData, retroEntries, showToast]
   );
 
   // Handle reset to default enterprise configuration
@@ -457,18 +675,41 @@ export default function ReajusteTarifarioPage() {
           (c.contractNumber && config.contractNumber && c.contractNumber === config.contractNumber) ||
           c.client === config.client
       ) || ENTERPRISE_CONTRACTS[0];
+
     setConfig(defaultMatched);
     setSliderP1(defaultMatched.currentP1);
-    setContracts((prev) =>
-      prev.map((c) => {
-        const isMatch =
-          (c.id && defaultMatched.id && c.id === defaultMatched.id) ||
-          c.client === defaultMatched.client;
-        return isMatch ? defaultMatched : c;
-      })
+
+    const updatedContracts = contracts.map((c) => {
+      const isMatch =
+        (c.id && defaultMatched.id && c.id === defaultMatched.id) ||
+        c.client === defaultMatched.client;
+      return isMatch ? defaultMatched : c;
+    });
+    setContracts(updatedContracts);
+
+    const newTriggerMonths = getTriggerMonthsFromAnp(
+      anpData,
+      defaultMatched.baseP0,
+      defaultMatched.triggerThreshold
     );
-    showToast(`Parâmetros restaurados para o padrão de ${defaultMatched.client}.`);
-  }, [config.client, config.contractNumber, config.id, showToast]);
+    const syncedRetro = buildSyncedRetroEntries(newTriggerMonths);
+    setRetroEntries(syncedRetro);
+
+    const contractKey =
+      defaultMatched.id || defaultMatched.contractNumber || defaultMatched.client;
+    setStoredItem(STORAGE_KEYS.CONTRACTS, updatedContracts);
+    setStoredItem(STORAGE_KEYS.ACTIVE_CONTRACT_ID, defaultMatched.id || '');
+    setStoredItem(STORAGE_KEYS.ACTIVE_CONFIG, defaultMatched);
+    setStoredItem(STORAGE_KEYS.SLIDER_P1, defaultMatched.currentP1);
+
+    setRetroEntriesByContract((prev) => {
+      const next = { ...prev, [contractKey]: syncedRetro };
+      setStoredItem(STORAGE_KEYS.RETRO_ENTRIES_BY_CONTRACT, next);
+      return next;
+    });
+
+    showToast(`Parâmetros restaurados para o padrão de fábrica de ${defaultMatched.client}.`);
+  }, [config, contracts, anpData, showToast]);
 
   return (
     <div className="min-h-screen bg-slate-100 dark:bg-[#0c1017] text-slate-900 dark:text-[#f8fafc] transition-colors duration-200">
@@ -654,7 +895,7 @@ export default function ReajusteTarifarioPage() {
             <RetroactiveCalculator
               scenario={activeScenario}
               entries={retroEntries}
-              onUpdateEntries={setRetroEntries}
+              onUpdateEntries={handleUpdateRetroEntries}
               triggerMonthsCount={triggerMonths.length}
               triggerMonthsLabel={triggerMonthsLabel}
               onSyncWithTriggers={handleSyncRetroWithTriggers}
@@ -665,7 +906,7 @@ export default function ReajusteTarifarioPage() {
             {/* SENSITIVITY SIMULATION MATRIX */}
             <SensitivityMatrix
               sliderValue={sliderP1}
-              onSliderChange={setSliderP1}
+              onSliderChange={handleSliderChange}
               onResetOfficial={handleResetOfficial}
               officialP1={config.currentP1}
               sensitivityList={sensitivityList}

@@ -17,8 +17,10 @@ import {
   Fuel,
   Info,
   CheckCircle,
+  Database,
 } from 'lucide-react';
 import { ContractConfig } from '@/lib/types';
+import { ENTERPRISE_CONTRACTS } from '@/lib/contractsData';
 
 interface ContractConfigModalProps {
   isOpen: boolean;
@@ -49,7 +51,7 @@ export function ContractConfigModal({
       initialSnapshotRef.current = contract;
       setSavedSuccess(false);
     }
-  }, [isOpen, contract.id]);
+  }, [isOpen, contract]);
 
   if (!isOpen) return null;
 
@@ -70,14 +72,28 @@ export function ContractConfigModal({
     onClose();
   };
 
+  const handleResetToDefaultClick = () => {
+    const defaultMatched =
+      ENTERPRISE_CONTRACTS.find(
+        (c) =>
+          (c.id && formData.id && c.id === formData.id) ||
+          (c.contractNumber && formData.contractNumber && c.contractNumber === formData.contractNumber) ||
+          c.client === formData.client
+      ) || ENTERPRISE_CONTRACTS[0];
+    setFormData(defaultMatched);
+    initialSnapshotRef.current = defaultMatched;
+    onResetToDefault();
+  };
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    initialSnapshotRef.current = formData;
     onSaveContract(formData);
     setSavedSuccess(true);
     setTimeout(() => {
       setSavedSuccess(false);
       onClose();
-    }, 700);
+    }, 600);
   };
 
   // Live preview calculations for the modal
@@ -110,8 +126,9 @@ export function ContractConfigModal({
                 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2"
               >
                 <span>Painel de Parâmetros Contratuais & Gatilho</span>
-                <span className="text-[10px] font-mono px-2 py-0.5 rounded-md uppercase font-semibold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30">
-                  Edição Ativa
+                <span className="text-[10px] font-mono px-2 py-0.5 rounded-md uppercase font-semibold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 flex items-center gap-1">
+                  <Database className="w-3 h-3" />
+                  Salvo no Navegador
                 </span>
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
@@ -732,7 +749,7 @@ export function ContractConfigModal({
           <div className="pt-4 border-t border-slate-200 dark:border-[#283548] flex flex-col sm:flex-row items-center justify-between gap-3">
             <button
               type="button"
-              onClick={onResetToDefault}
+              onClick={handleResetToDefaultClick}
               className="text-xs text-slate-500 hover:text-slate-800 dark:hover:text-slate-300 flex items-center gap-1.5 transition-colors cursor-pointer"
             >
               <RotateCcw className="w-3.5 h-3.5" />
