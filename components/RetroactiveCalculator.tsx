@@ -1,25 +1,47 @@
 'use client';
 
 import React, { useState } from 'react';
-import { Coins, Plus, Trash2, ArrowUpRight, Copy, Check } from 'lucide-react';
+import {
+  Coins,
+  Plus,
+  Trash2,
+  ArrowUpRight,
+  Copy,
+  Check,
+  Flame,
+  RefreshCw,
+  RotateCcw,
+  Info,
+  CalendarCheck2,
+} from 'lucide-react';
 import { RetroactiveSimulation, ScenarioResult } from '@/lib/types';
 
 interface RetroactiveCalculatorProps {
   scenario: ScenarioResult;
   entries: RetroactiveSimulation[];
   onUpdateEntries: (entries: RetroactiveSimulation[]) => void;
+  triggerMonthsCount?: number;
+  triggerMonthsLabel?: string;
+  onSyncWithTriggers?: () => void;
+  onClearKm?: () => void;
+  contractClient?: string;
 }
 
 export function RetroactiveCalculator({
   scenario,
   entries,
   onUpdateEntries,
+  triggerMonthsCount = 0,
+  triggerMonthsLabel = '',
+  onSyncWithTriggers,
+  onClearKm,
+  contractClient = 'Eldorado Brasil',
 }: RetroactiveCalculatorProps) {
   const [copied, setCopied] = useState(false);
   const [newMonth, setNewMonth] = useState('');
 
-  const totalKmPrancha = entries.reduce((acc, curr) => acc + curr.kmPrancha, 0);
-  const totalKmPlataforma = entries.reduce((acc, curr) => acc + curr.kmPlataforma, 0);
+  const totalKmPrancha = entries.reduce((acc, curr) => acc + (curr.kmPrancha || 0), 0);
+  const totalKmPlataforma = entries.reduce((acc, curr) => acc + (curr.kmPlataforma || 0), 0);
 
   const retroPrancha = totalKmPrancha * scenario.diffPrancha;
   const retroPlataforma = totalKmPlataforma * scenario.diffPlataforma;
@@ -44,8 +66,9 @@ export function RetroactiveCalculator({
       ...entries,
       {
         periodMonth: newMonth.trim(),
-        kmPrancha: 10000,
-        kmPlataforma: 15000,
+        kmPrancha: 0,
+        kmPlataforma: 0,
+        isAutoDetected: false,
       },
     ]);
     setNewMonth('');
@@ -57,7 +80,8 @@ export function RetroactiveCalculator({
   };
 
   const handleCopySummary = () => {
-    const text = `MEMÓRIA DE APURAÇÃO DE RETROATIVO - CASAGRANDE & ELDORADO BRASIL
+    const text = `MEMÓRIA DE APURAÇÃO DE RETROATIVO - CASAGRANDE & ${contractClient.toUpperCase()}
+Competências vinculadas: ${entries.length} meses (${entries.map((e) => e.periodMonth).join(', ')})
 Reajuste Tarifário: +${(scenario.deltaApproved * 100).toFixed(2)}% (Fator ${scenario.multiplier.toFixed(4)})
 • Prancha (+R$ ${scenario.diffPrancha.toFixed(2)}/km): ${totalKmPrancha.toLocaleString('pt-BR')} km rodados = R$ ${retroPrancha.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
 • Plataforma (+R$ ${scenario.diffPlataforma.toFixed(2)}/km): ${totalKmPlataforma.toLocaleString('pt-BR')} km rodados = R$ ${retroPlataforma.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
@@ -68,36 +92,87 @@ TOTAL DE FATURAMENTO COMPLEMENTAR / NOTA FISCAL: R$ ${totalRetro.toLocaleString(
     setTimeout(() => setCopied(false), 2000);
   };
 
+  const isAllZero = totalKmPrancha === 0 && totalKmPlataforma === 0;
+
   return (
     <section className="bg-white dark:bg-[#131923] border border-slate-200 dark:border-[#283548] rounded-xl p-5 shadow-sm space-y-4 transition-colors">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      {/* Header with Title and Executive Actions */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div>
-          <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
-            <Coins className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-            Apuração Automática de Faturamento Retroativo (Nota Complementar)
-          </h2>
+          <div className="flex items-center gap-2 flex-wrap">
+            <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+              <Coins className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+              Apuração Automática de Faturamento Retroativo (Nota Complementar)
+            </h2>
+            {triggerMonthsCount > 0 && (
+              <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-red-500/10 text-red-600 dark:text-red-400 border border-red-500/30 flex items-center gap-1">
+                <Flame className="w-3 h-3 text-red-500" />
+                {triggerMonthsCount} meses com gatilho detectados
+              </span>
+            )}
+          </div>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            Cálculo instantâneo do valor financeiro retroativo devido pela Eldorado Brasil com base
-            na quilometragem rodada e diferenciais unitários.
+            Cálculo instantâneo do valor financeiro retroativo devido pela {contractClient} com base
+            na quilometragem rodada e diferenciais unitários contratados.
           </p>
         </div>
 
-        <button
-          onClick={handleCopySummary}
-          className="self-start sm:self-auto px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-[#1c2432] hover:bg-slate-200 dark:hover:bg-[#283548] border border-slate-300 dark:border-[#283548] text-slate-700 dark:text-slate-200 text-xs font-medium flex items-center gap-1.5 transition-all shadow-xs"
-        >
-          {copied ? (
-            <>
-              <Check className="w-3.5 h-3.5 text-emerald-500" />
-              <span>Resumo Copiado!</span>
-            </>
-          ) : (
-            <>
-              <Copy className="w-3.5 h-3.5 text-slate-400" />
-              <span>Copiar Resumo Executivo</span>
-            </>
+        {/* Action Buttons */}
+        <div className="flex items-center gap-2 flex-wrap">
+          {onSyncWithTriggers && (
+            <button
+              onClick={onSyncWithTriggers}
+              className="px-2.5 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 border border-emerald-500/40 text-emerald-700 dark:text-emerald-300 text-xs font-semibold flex items-center gap-1.5 transition-all shadow-xs cursor-pointer"
+              title="Sincronizar a lista de competências com todos os meses em que o sistema apurou gatilho"
+            >
+              <RefreshCw className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+              <span>Sincronizar Meses com Gatilho ({triggerMonthsCount})</span>
+            </button>
           )}
-        </button>
+
+          {onClearKm && (
+            <button
+              onClick={onClearKm}
+              className="px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-[#1c2432] hover:bg-slate-200 dark:hover:bg-[#283548] border border-slate-300 dark:border-[#283548] text-slate-700 dark:text-slate-200 text-xs font-medium flex items-center gap-1.5 transition-all shadow-xs cursor-pointer"
+              title="Zerar quilometragens de todas as competências"
+            >
+              <RotateCcw className="w-3.5 h-3.5 text-slate-400" />
+              <span>Zerar KM</span>
+            </button>
+          )}
+
+          <button
+            onClick={handleCopySummary}
+            className="px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-[#1c2432] hover:bg-slate-200 dark:hover:bg-[#283548] border border-slate-300 dark:border-[#283548] text-slate-700 dark:text-slate-200 text-xs font-medium flex items-center gap-1.5 transition-all shadow-xs cursor-pointer"
+          >
+            {copied ? (
+              <>
+                <Check className="w-3.5 h-3.5 text-emerald-500" />
+                <span>Resumo Copiado!</span>
+              </>
+            ) : (
+              <>
+                <Copy className="w-3.5 h-3.5 text-slate-400" />
+                <span>Copiar Resumo</span>
+              </>
+            )}
+          </button>
+        </div>
+      </div>
+
+      {/* Trigger Integration Informational Banner */}
+      <div className="p-3 rounded-lg bg-emerald-500/5 dark:bg-emerald-950/20 border border-emerald-500/20 text-xs text-slate-700 dark:text-slate-300 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+        <div className="flex items-center gap-2">
+          <CalendarCheck2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+          <span>
+            <strong>Competências Vinculadas:</strong> A quantidade de competências ({entries.length} meses{triggerMonthsLabel ? `: ${triggerMonthsLabel}` : ''}) está vinculada aos meses em que a oscilação do diesel disparou os gatilhos no sistema. A quilometragem inicia zerada para você preencher os dados reais da operação.
+          </span>
+        </div>
+        {isAllZero && (
+          <span className="shrink-0 px-2 py-0.5 rounded text-[11px] font-mono bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/30">
+            Aguardando preenchimento de KM
+          </span>
+        )}
       </div>
 
       {/* Summary KPI Cards for Retroactive Value */}
@@ -114,7 +189,9 @@ TOTAL DE FATURAMENTO COMPLEMENTAR / NOTA FISCAL: R$ ${totalRetro.toLocaleString(
             })}
           </div>
           <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 font-mono">
-            {totalKmPrancha.toLocaleString('pt-BR')} km apurados
+            {totalKmPrancha > 0
+              ? `${totalKmPrancha.toLocaleString('pt-BR')} km apurados`
+              : '0 km apurados (preencha abaixo)'}
           </div>
         </div>
 
@@ -130,7 +207,9 @@ TOTAL DE FATURAMENTO COMPLEMENTAR / NOTA FISCAL: R$ ${totalRetro.toLocaleString(
             })}
           </div>
           <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 font-mono">
-            {totalKmPlataforma.toLocaleString('pt-BR')} km apurados
+            {totalKmPlataforma > 0
+              ? `${totalKmPlataforma.toLocaleString('pt-BR')} km apurados`
+              : '0 km apurados (preencha abaixo)'}
           </div>
         </div>
 
@@ -169,8 +248,8 @@ TOTAL DE FATURAMENTO COMPLEMENTAR / NOTA FISCAL: R$ ${totalRetro.toLocaleString(
           </thead>
           <tbody className="divide-y divide-slate-200 dark:divide-[#283548] text-xs font-mono-tabular">
             {entries.map((entry, idx) => {
-              const subPrancha = entry.kmPrancha * scenario.diffPrancha;
-              const subPlataforma = entry.kmPlataforma * scenario.diffPlataforma;
+              const subPrancha = (entry.kmPrancha || 0) * scenario.diffPrancha;
+              const subPlataforma = (entry.kmPlataforma || 0) * scenario.diffPlataforma;
               const subTotal = subPrancha + subPlataforma;
 
               return (
@@ -179,16 +258,35 @@ TOTAL DE FATURAMENTO COMPLEMENTAR / NOTA FISCAL: R$ ${totalRetro.toLocaleString(
                   className="hover:bg-slate-50 dark:hover:bg-[#1c2432]/40 transition-colors"
                 >
                   <td className="py-2.5 px-3 font-sans font-semibold text-slate-800 dark:text-white">
-                    {entry.periodMonth}
+                    <div className="flex items-center gap-2">
+                      <span>{entry.periodMonth}</span>
+                      {entry.triggerFired ? (
+                        <span
+                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono font-medium bg-red-500/10 text-red-600 dark:text-red-400 border border-red-500/20"
+                          title="Mês identificado com disparo de gatilho contratual no levantamento oficial da ANP"
+                        >
+                          <Flame className="w-3 h-3 text-red-500 shrink-0" />
+                          <span>Gatilho{entry.deltaPercent ? ` (+${entry.deltaPercent.toFixed(1)}%)` : ''}</span>
+                        </span>
+                      ) : entry.isAutoDetected === false ? (
+                        <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-mono text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+                          Manual
+                        </span>
+                      ) : null}
+                    </div>
                   </td>
                   <td className="py-2.5 px-3">
                     <input
                       type="number"
                       step="100"
-                      value={entry.kmPrancha}
-                      onChange={(e) =>
-                        handleKmChange(idx, 'kmPrancha', parseFloat(e.target.value))
-                      }
+                      min="0"
+                      value={entry.kmPrancha === 0 ? '' : entry.kmPrancha}
+                      placeholder="0"
+                      onChange={(e) => {
+                        const val = e.target.value === '' ? 0 : parseFloat(e.target.value);
+                        handleKmChange(idx, 'kmPrancha', isNaN(val) ? 0 : val);
+                      }}
+                      onFocus={(e) => e.target.select()}
                       className="w-24 sm:w-28 bg-white dark:bg-[#131923] border border-slate-300 dark:border-[#283548] rounded px-2 py-1 text-slate-800 dark:text-white font-mono text-xs focus:border-emerald-500 focus:outline-hidden"
                     />
                   </td>
@@ -203,10 +301,14 @@ TOTAL DE FATURAMENTO COMPLEMENTAR / NOTA FISCAL: R$ ${totalRetro.toLocaleString(
                     <input
                       type="number"
                       step="100"
-                      value={entry.kmPlataforma}
-                      onChange={(e) =>
-                        handleKmChange(idx, 'kmPlataforma', parseFloat(e.target.value))
-                      }
+                      min="0"
+                      value={entry.kmPlataforma === 0 ? '' : entry.kmPlataforma}
+                      placeholder="0"
+                      onChange={(e) => {
+                        const val = e.target.value === '' ? 0 : parseFloat(e.target.value);
+                        handleKmChange(idx, 'kmPlataforma', isNaN(val) ? 0 : val);
+                      }}
+                      onFocus={(e) => e.target.select()}
                       className="w-24 sm:w-28 bg-white dark:bg-[#131923] border border-slate-300 dark:border-[#283548] rounded px-2 py-1 text-slate-800 dark:text-white font-mono text-xs focus:border-emerald-500 focus:outline-hidden"
                     />
                   </td>
@@ -229,7 +331,7 @@ TOTAL DE FATURAMENTO COMPLEMENTAR / NOTA FISCAL: R$ ${totalRetro.toLocaleString(
                       onClick={() => handleRemoveMonth(idx)}
                       disabled={entries.length <= 1}
                       title="Remover mês"
-                      className="p-1 text-slate-400 hover:text-red-500 disabled:opacity-30 transition-colors"
+                      className="p-1 text-slate-400 hover:text-red-500 disabled:opacity-30 transition-colors cursor-pointer"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -245,14 +347,20 @@ TOTAL DE FATURAMENTO COMPLEMENTAR / NOTA FISCAL: R$ ${totalRetro.toLocaleString(
       <div className="flex items-center gap-2 pt-1 flex-wrap">
         <input
           type="text"
-          placeholder="Ex: Novembro/2025"
+          placeholder="Ex: Novembro/2026"
           value={newMonth}
           onChange={(e) => setNewMonth(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              handleAddMonth();
+            }
+          }}
           className="bg-white dark:bg-[#131923] border border-slate-300 dark:border-[#283548] rounded-lg px-3 py-1.5 text-xs text-slate-800 dark:text-white placeholder:text-slate-400 focus:border-emerald-500 focus:outline-hidden"
         />
         <button
           onClick={handleAddMonth}
-          className="px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-[#1c2432] hover:bg-slate-200 dark:hover:bg-[#283548] border border-slate-300 dark:border-[#283548] text-slate-700 dark:text-slate-200 text-xs font-semibold flex items-center gap-1 transition-all"
+          className="px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-[#1c2432] hover:bg-slate-200 dark:hover:bg-[#283548] border border-slate-300 dark:border-[#283548] text-slate-700 dark:text-slate-200 text-xs font-semibold flex items-center gap-1 transition-all cursor-pointer"
         >
           <Plus className="w-3.5 h-3.5 text-emerald-500" />
           <span>Adicionar Competência</span>

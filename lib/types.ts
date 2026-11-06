@@ -65,6 +65,9 @@ export interface RetroactiveSimulation {
   periodMonth: string;
   kmPrancha: number;
   kmPlataforma: number;
+  triggerFired?: boolean;
+  deltaPercent?: number;
+  isAutoDetected?: boolean;
 }
 
 export interface AnpPriceRecord {

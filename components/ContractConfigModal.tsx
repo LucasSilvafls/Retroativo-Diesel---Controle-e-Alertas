@@ -26,6 +26,7 @@ interface ContractConfigModalProps {
   contract: ContractConfig;
   onSaveContract: (updatedContract: ContractConfig) => void;
   onResetToDefault: () => void;
+  onLiveUpdate?: (updatedContract: ContractConfig) => void;
 }
 
 export function ContractConfigModal({
@@ -34,20 +35,40 @@ export function ContractConfigModal({
   contract,
   onSaveContract,
   onResetToDefault,
+  onLiveUpdate,
 }: ContractConfigModalProps) {
   const [formData, setFormData] = useState<ContractConfig>(contract);
-  const [prevContract, setPrevContract] = useState<ContractConfig>(contract);
+  const initialSnapshotRef = React.useRef<ContractConfig>(contract);
   const [activeTab, setActiveTab] = useState<'geral' | 'tarifas' | 'gatilho'>('geral');
   const [savedSuccess, setSavedSuccess] = useState(false);
 
-  // Synchronize state when contract prop changes without triggering cascading effect renders
-  if (contract !== prevContract) {
-    setPrevContract(contract);
-    setFormData(contract);
-    setSavedSuccess(false);
-  }
+  // Synchronize state when modal opens or contract changes
+  useEffect(() => {
+    if (isOpen) {
+      setFormData(contract);
+      initialSnapshotRef.current = contract;
+      setSavedSuccess(false);
+    }
+  }, [isOpen, contract.id]);
 
   if (!isOpen) return null;
+
+  const updateFormData = (updater: (prev: ContractConfig) => ContractConfig) => {
+    setFormData((prev) => {
+      const next = updater(prev);
+      if (onLiveUpdate) {
+        onLiveUpdate(next);
+      }
+      return next;
+    });
+  };
+
+  const handleCancel = () => {
+    if (onLiveUpdate && initialSnapshotRef.current) {
+      onLiveUpdate(initialSnapshotRef.current);
+    }
+    onClose();
+  };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -56,7 +77,7 @@ export function ContractConfigModal({
     setTimeout(() => {
       setSavedSuccess(false);
       onClose();
-    }, 900);
+    }, 700);
   };
 
   // Live preview calculations for the modal
@@ -100,9 +121,9 @@ export function ContractConfigModal({
           </div>
 
           <button
-            onClick={onClose}
+            onClick={handleCancel}
             type="button"
-            className="p-2 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-200/50 dark:hover:bg-[#1a2332] transition-colors"
+            className="p-2 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-200/50 dark:hover:bg-[#1a2332] transition-colors cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
@@ -166,7 +187,7 @@ export function ContractConfigModal({
                     type="text"
                     required
                     value={formData.client}
-                    onChange={(e) => setFormData({ ...formData, client: e.target.value })}
+                    onChange={(e) => updateFormData((prev) => ({ ...prev, client: e.target.value }))}
                     placeholder="Ex: Eldorado Brasil Celulose"
                     className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-[#0c1017] border border-slate-300 dark:border-[#283548] rounded-lg text-slate-900 dark:text-white focus:outline-hidden focus:ring-1 focus:ring-emerald-500"
                   />
@@ -181,15 +202,14 @@ export function ContractConfigModal({
                   </label>
                   <input
                     type="text"
-                    required
                     value={formData.contractNumber}
                     onChange={(e) =>
-                      setFormData({ ...formData, contractNumber: e.target.value })
+                      updateFormData((prev) => ({ ...prev, contractNumber: e.target.value }))
                     }
-                    placeholder="Ex: CT-2023/0488-REV4"
+                    placeholder="Ex: CT-2023/0488-REV4 (opcional)"
                     className="w-full px-3 py-2 text-sm font-mono bg-slate-50 dark:bg-[#0c1017] border border-slate-300 dark:border-[#283548] rounded-lg text-slate-900 dark:text-white focus:outline-hidden focus:ring-1 focus:ring-emerald-500"
                   />
-                  <p className="text-[11px] text-slate-500">Código oficial de registro jurídico do contrato.</p>
+                  <p className="text-[11px] text-slate-500">Código oficial de registro jurídico do contrato (deixe em branco se não houver).</p>
                 </div>
 
                 {/* Localização / Praça */}
@@ -200,9 +220,8 @@ export function ContractConfigModal({
                   </label>
                   <input
                     type="text"
-                    required
                     value={formData.location}
-                    onChange={(e) => setFormData({ ...formData, location: e.target.value })}
+                    onChange={(e) => updateFormData((prev) => ({ ...prev, location: e.target.value }))}
                     placeholder="Ex: Três Lagoas / MS"
                     className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-[#0c1017] border border-slate-300 dark:border-[#283548] rounded-lg text-slate-900 dark:text-white focus:outline-hidden focus:ring-1 focus:ring-emerald-500"
                   />
@@ -217,7 +236,7 @@ export function ContractConfigModal({
                   <input
                     type="text"
                     value={formData.segment || ''}
-                    onChange={(e) => setFormData({ ...formData, segment: e.target.value })}
+                    onChange={(e) => updateFormData((prev) => ({ ...prev, segment: e.target.value }))}
                     placeholder="Ex: Celulose & Transporte Pesado de Máquinas"
                     className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-[#0c1017] border border-slate-300 dark:border-[#283548] rounded-lg text-slate-900 dark:text-white focus:outline-hidden focus:ring-1 focus:ring-emerald-500"
                   />
@@ -231,10 +250,10 @@ export function ContractConfigModal({
                   <select
                     value={formData.status}
                     onChange={(e) =>
-                      setFormData({
-                        ...formData,
+                      updateFormData((prev) => ({
+                        ...prev,
                         status: e.target.value as ContractConfig['status'],
-                      })
+                      }))
                     }
                     className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-[#0c1017] border border-slate-300 dark:border-[#283548] rounded-lg text-slate-900 dark:text-white focus:outline-hidden focus:ring-1 focus:ring-emerald-500"
                   >
@@ -253,7 +272,7 @@ export function ContractConfigModal({
                   <input
                     type="text"
                     value={formData.anpSource}
-                    onChange={(e) => setFormData({ ...formData, anpSource: e.target.value })}
+                    onChange={(e) => updateFormData((prev) => ({ ...prev, anpSource: e.target.value }))}
                     placeholder="Ex: ANP MS (Mato Grosso do Sul)"
                     className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-[#0c1017] border border-slate-300 dark:border-[#283548] rounded-lg text-slate-900 dark:text-white focus:outline-hidden focus:ring-1 focus:ring-emerald-500"
                   />
@@ -294,13 +313,13 @@ export function ContractConfigModal({
                       type="text"
                       value={formData.tariffs.prancha.name}
                       onChange={(e) =>
-                        setFormData({
-                          ...formData,
+                        updateFormData((prev) => ({
+                          ...prev,
                           tariffs: {
-                            ...formData.tariffs,
-                            prancha: { ...formData.tariffs.prancha, name: e.target.value },
+                            ...prev.tariffs,
+                            prancha: { ...prev.tariffs.prancha, name: e.target.value },
                           },
-                        })
+                        }))
                       }
                       className="w-full px-3 py-1.5 text-xs bg-white dark:bg-[#131923] border border-slate-300 dark:border-[#283548] rounded-lg text-slate-900 dark:text-white"
                     />
@@ -321,16 +340,16 @@ export function ContractConfigModal({
                         required
                         value={formData.tariffs.prancha.baseRate}
                         onChange={(e) =>
-                          setFormData({
-                            ...formData,
+                          updateFormData((prev) => ({
+                            ...prev,
                             tariffs: {
-                              ...formData.tariffs,
+                              ...prev.tariffs,
                               prancha: {
-                                ...formData.tariffs.prancha,
+                                ...prev.tariffs.prancha,
                                 baseRate: parseFloat(e.target.value) || 0,
                               },
                             },
-                          })
+                          }))
                         }
                         className="w-full pl-8 pr-3 py-1.5 text-xs font-mono font-bold bg-white dark:bg-[#131923] border border-slate-300 dark:border-[#283548] rounded-lg text-emerald-600 dark:text-emerald-400"
                       />
@@ -345,16 +364,16 @@ export function ContractConfigModal({
                       type="text"
                       value={formData.tariffs.prancha.description}
                       onChange={(e) =>
-                        setFormData({
-                          ...formData,
+                        updateFormData((prev) => ({
+                          ...prev,
                           tariffs: {
-                            ...formData.tariffs,
+                            ...prev.tariffs,
                             prancha: {
-                              ...formData.tariffs.prancha,
+                              ...prev.tariffs.prancha,
                               description: e.target.value,
                             },
                           },
-                        })
+                        }))
                       }
                       className="w-full px-3 py-1.5 text-xs bg-white dark:bg-[#131923] border border-slate-300 dark:border-[#283548] rounded-lg text-slate-900 dark:text-white"
                     />
@@ -395,16 +414,16 @@ export function ContractConfigModal({
                       type="text"
                       value={formData.tariffs.plataforma.name}
                       onChange={(e) =>
-                        setFormData({
-                          ...formData,
+                        updateFormData((prev) => ({
+                          ...prev,
                           tariffs: {
-                            ...formData.tariffs,
+                            ...prev.tariffs,
                             plataforma: {
-                              ...formData.tariffs.plataforma,
+                              ...prev.tariffs.plataforma,
                               name: e.target.value,
                             },
                           },
-                        })
+                        }))
                       }
                       className="w-full px-3 py-1.5 text-xs bg-white dark:bg-[#131923] border border-slate-300 dark:border-[#283548] rounded-lg text-slate-900 dark:text-white"
                     />
@@ -425,16 +444,16 @@ export function ContractConfigModal({
                         required
                         value={formData.tariffs.plataforma.baseRate}
                         onChange={(e) =>
-                          setFormData({
-                            ...formData,
+                          updateFormData((prev) => ({
+                            ...prev,
                             tariffs: {
-                              ...formData.tariffs,
+                              ...prev.tariffs,
                               plataforma: {
-                                ...formData.tariffs.plataforma,
+                                ...prev.tariffs.plataforma,
                                 baseRate: parseFloat(e.target.value) || 0,
                               },
                             },
-                          })
+                          }))
                         }
                         className="w-full pl-8 pr-3 py-1.5 text-xs font-mono font-bold bg-white dark:bg-[#131923] border border-slate-300 dark:border-[#283548] rounded-lg text-emerald-600 dark:text-emerald-400"
                       />
@@ -449,16 +468,16 @@ export function ContractConfigModal({
                       type="text"
                       value={formData.tariffs.plataforma.description}
                       onChange={(e) =>
-                        setFormData({
-                          ...formData,
+                        updateFormData((prev) => ({
+                          ...prev,
                           tariffs: {
-                            ...formData.tariffs,
+                            ...prev.tariffs,
                             plataforma: {
-                              ...formData.tariffs.plataforma,
+                              ...prev.tariffs.plataforma,
                               description: e.target.value,
                             },
                           },
-                        })
+                        }))
                       }
                       className="w-full px-3 py-1.5 text-xs bg-white dark:bg-[#131923] border border-slate-300 dark:border-[#283548] rounded-lg text-slate-900 dark:text-white"
                     />
@@ -497,7 +516,7 @@ export function ContractConfigModal({
                     required
                     value={formData.baseP0}
                     onChange={(e) =>
-                      setFormData({ ...formData, baseP0: parseFloat(e.target.value) || 0 })
+                      updateFormData((prev) => ({ ...prev, baseP0: parseFloat(e.target.value) || 0 }))
                     }
                     className="w-full px-3 py-2 text-sm font-mono font-bold bg-white dark:bg-[#131923] border border-slate-300 dark:border-[#283548] rounded-lg text-slate-900 dark:text-white"
                   />
@@ -507,7 +526,7 @@ export function ContractConfigModal({
                     <input
                       type="text"
                       value={formData.baseDate}
-                      onChange={(e) => setFormData({ ...formData, baseDate: e.target.value })}
+                      onChange={(e) => updateFormData((prev) => ({ ...prev, baseDate: e.target.value }))}
                       placeholder="DD/MM/AAAA"
                       className="px-2 py-0.5 text-[11px] bg-white dark:bg-[#131923] border border-slate-300 dark:border-[#283548] rounded text-slate-700 dark:text-slate-300 w-24 font-mono"
                     />
@@ -527,7 +546,7 @@ export function ContractConfigModal({
                     required
                     value={formData.currentP1}
                     onChange={(e) =>
-                      setFormData({ ...formData, currentP1: parseFloat(e.target.value) || 0 })
+                      updateFormData((prev) => ({ ...prev, currentP1: parseFloat(e.target.value) || 0 }))
                     }
                     className="w-full px-3 py-2 text-sm font-mono font-bold bg-white dark:bg-[#131923] border border-slate-300 dark:border-[#283548] rounded-lg text-emerald-600 dark:text-emerald-400"
                   />
@@ -537,7 +556,7 @@ export function ContractConfigModal({
                     <input
                       type="text"
                       value={formData.currentDate}
-                      onChange={(e) => setFormData({ ...formData, currentDate: e.target.value })}
+                      onChange={(e) => updateFormData((prev) => ({ ...prev, currentDate: e.target.value }))}
                       placeholder="DD/MM/AAAA"
                       className="px-2 py-0.5 text-[11px] bg-white dark:bg-[#131923] border border-slate-300 dark:border-[#283548] rounded text-slate-700 dark:text-slate-300 w-24 font-mono"
                     />
@@ -562,10 +581,10 @@ export function ContractConfigModal({
                       step="0.005"
                       value={formData.triggerThreshold}
                       onChange={(e) =>
-                        setFormData({
-                          ...formData,
+                        updateFormData((prev) => ({
+                          ...prev,
                           triggerThreshold: parseFloat(e.target.value),
-                        })
+                        }))
                       }
                       className="w-full accent-red-500 cursor-pointer"
                     />
@@ -576,10 +595,10 @@ export function ContractConfigModal({
                       max="20"
                       value={(formData.triggerThreshold * 100).toFixed(1)}
                       onChange={(e) =>
-                        setFormData({
-                          ...formData,
+                        updateFormData((prev) => ({
+                          ...prev,
                           triggerThreshold: (parseFloat(e.target.value) || 0) / 100,
-                        })
+                        }))
                       }
                       className="w-16 px-2 py-1 text-xs font-mono text-center bg-white dark:bg-[#131923] border border-slate-300 dark:border-[#283548] rounded text-slate-900 dark:text-white"
                     />
@@ -608,10 +627,10 @@ export function ContractConfigModal({
                       step="0.001"
                       value={formData.dieselWeight}
                       onChange={(e) =>
-                        setFormData({
-                          ...formData,
+                        updateFormData((prev) => ({
+                          ...prev,
                           dieselWeight: parseFloat(e.target.value),
-                        })
+                        }))
                       }
                       className="w-full accent-amber-500 cursor-pointer"
                     />
@@ -622,10 +641,10 @@ export function ContractConfigModal({
                       max="80"
                       value={(formData.dieselWeight * 100).toFixed(2)}
                       onChange={(e) =>
-                        setFormData({
-                          ...formData,
+                        updateFormData((prev) => ({
+                          ...prev,
                           dieselWeight: (parseFloat(e.target.value) || 0) / 100,
-                        })
+                        }))
                       }
                       className="w-16 px-2 py-1 text-xs font-mono text-center bg-white dark:bg-[#131923] border border-slate-300 dark:border-[#283548] rounded text-slate-900 dark:text-white"
                     />
@@ -654,10 +673,10 @@ export function ContractConfigModal({
                       step="0.0005"
                       value={formData.additionalComponents}
                       onChange={(e) =>
-                        setFormData({
-                          ...formData,
+                        updateFormData((prev) => ({
+                          ...prev,
                           additionalComponents: parseFloat(e.target.value),
-                        })
+                        }))
                       }
                       className="w-full accent-slate-500 cursor-pointer"
                     />
@@ -668,10 +687,10 @@ export function ContractConfigModal({
                       max="5"
                       value={(formData.additionalComponents * 100).toFixed(2)}
                       onChange={(e) =>
-                        setFormData({
-                          ...formData,
+                        updateFormData((prev) => ({
+                          ...prev,
                           additionalComponents: (parseFloat(e.target.value) || 0) / 100,
-                        })
+                        }))
                       }
                       className="w-16 px-2 py-1 text-xs font-mono text-center bg-white dark:bg-[#131923] border border-slate-300 dark:border-[#283548] rounded text-slate-900 dark:text-white"
                     />
@@ -723,8 +742,8 @@ export function ContractConfigModal({
             <div className="flex items-center gap-2.5 w-full sm:w-auto">
               <button
                 type="button"
-                onClick={onClose}
-                className="flex-1 sm:flex-none px-4 py-2 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1a2332] rounded-lg transition-colors border border-slate-300 dark:border-[#283548]"
+                onClick={handleCancel}
+                className="flex-1 sm:flex-none px-4 py-2 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1a2332] rounded-lg transition-colors border border-slate-300 dark:border-[#283548] cursor-pointer"
               >
                 Cancelar
               </button>

@@ -24,14 +24,14 @@ export function ContractBanner({ config, scenario, onOpenSettings }: ContractBan
         <div className="space-y-4 flex-1">
           <div className="flex items-center gap-3 flex-wrap">
             <span className="px-2.5 py-1 rounded bg-slate-100 dark:bg-[#1c2432] border border-slate-300 dark:border-[#283548] text-xs font-mono font-bold text-slate-700 dark:text-slate-300">
-              CONTRATO #{config.contractNumber}
+              {config.contractNumber ? `CONTRATO #${config.contractNumber}` : 'CONTRATO S/N'}
             </span>
             <span className="px-2.5 py-0.5 rounded text-[11px] font-semibold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 flex items-center gap-1.5">
               <Shield className="w-3.5 h-3.5" />
               Status: {config.status}
             </span>
             <span className="text-xs text-slate-500 dark:text-slate-400 hidden sm:inline">
-              {config.client} · {config.location}
+              {config.client} · {config.location || 'Brasil'}
             </span>
 
             {onOpenSettings && (

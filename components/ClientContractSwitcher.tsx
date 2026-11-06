@@ -57,10 +57,10 @@ export function ClientContractSwitcher({
   const filteredContracts = contracts.filter((c) => {
     const q = searchQuery.toLowerCase();
     return (
-      c.client.toLowerCase().includes(q) ||
+      (c.client && c.client.toLowerCase().includes(q)) ||
       (c.shortName && c.shortName.toLowerCase().includes(q)) ||
-      c.contractNumber.toLowerCase().includes(q) ||
-      c.location.toLowerCase().includes(q) ||
+      (c.contractNumber && c.contractNumber.toLowerCase().includes(q)) ||
+      (c.location && c.location.toLowerCase().includes(q)) ||
       (c.segment && c.segment.toLowerCase().includes(q))
     );
   });
@@ -127,18 +127,22 @@ export function ClientContractSwitcher({
                 Nenhum contrato encontrado para &quot;{searchQuery}&quot;.
               </div>
             ) : (
-              filteredContracts.map((ct) => {
+              filteredContracts.map((ct, idx) => {
                 const isSelected =
-                  ct.contractNumber === currentContract.contractNumber ||
-                  (ct.id && currentContract.id && ct.id === currentContract.id);
+                  (ct.id && currentContract.id && ct.id === currentContract.id) ||
+                  (ct.contractNumber &&
+                    currentContract.contractNumber &&
+                    ct.contractNumber === currentContract.contractNumber) ||
+                  (ct.client && ct.client === currentContract.client);
 
                 // Quick trigger status calculation for preview
-                const deltaPct = ((ct.currentP1 - ct.baseP0) / ct.baseP0) * 100;
+                const deltaPct =
+                  ct.baseP0 > 0 ? ((ct.currentP1 - ct.baseP0) / ct.baseP0) * 100 : 0;
                 const isTrigger = deltaPct >= ct.triggerThreshold * 100;
 
                 return (
                   <button
-                    key={ct.contractNumber}
+                    key={ct.id || ct.contractNumber || `${ct.client}-${idx}`}
                     type="button"
                     onClick={() => {
                       onSelectContract(ct);
@@ -187,13 +191,17 @@ export function ClientContractSwitcher({
 
                       <div className="flex items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
                         <span className="flex items-center gap-1 font-mono text-[10px]">
-                          <FileText className="w-3 h-3" />
-                          {ct.contractNumber}
+                          <FileText className="w-3 h-3 text-slate-400 shrink-0" />
+                          {ct.contractNumber ? (
+                            ct.contractNumber
+                          ) : (
+                            <span className="italic text-slate-400 font-sans">Sem contrato</span>
+                          )}
                         </span>
                         <span>•</span>
                         <span className="flex items-center gap-1 truncate">
-                          <MapPin className="w-3 h-3 shrink-0" />
-                          {ct.location}
+                          <MapPin className="w-3 h-3 shrink-0 text-slate-400" />
+                          {ct.location || 'Brasil'}
                         </span>
                       </div>
 
@@ -214,7 +222,10 @@ export function ClientContractSwitcher({
                         <span>
                           Prancha:{' '}
                           <strong className="text-emerald-600 dark:text-emerald-400">
-                            R$ {ct.tariffs.prancha.baseRate.toFixed(2)}
+                            R${' '}
+                            {ct.tariffs?.prancha?.baseRate != null
+                              ? ct.tariffs.prancha.baseRate.toFixed(2)
+                              : '0.00'}
                           </strong>
                         </span>
                       </div>

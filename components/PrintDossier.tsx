@@ -35,7 +35,7 @@ export function PrintDossier({ config, scenario, retroEntries }: PrintDossierPro
             DOSSIÊ EXECUTIVO DE HOMOLOGAÇÃO DE REAJUSTE TARIFÁRIO
           </h1>
           <p className="text-xs text-gray-600 font-mono">
-            Contrato #{config.contractNumber} · Cliente: {config.client}
+            Contrato #{config.contractNumber || 'S/N'} · Cliente: {config.client}
           </p>
         </div>
         <div className="text-right text-xs font-mono">

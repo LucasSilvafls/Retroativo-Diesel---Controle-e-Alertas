@@ -34,15 +34,17 @@ import { ClientContractSwitcher } from '@/components/ClientContractSwitcher';
 import { INITIAL_ANP_HISTORY } from '@/lib/anpHistoryData';
 import { ENTERPRISE_CONTRACTS } from '@/lib/contractsData';
 import { exportContractToExcel } from '@/lib/excelExport';
+import { getTriggerMonthsFromAnp, buildSyncedRetroEntries } from '@/lib/anpUtils';
 
 const INITIAL_CONFIG: ContractConfig = ENTERPRISE_CONTRACTS[0];
 
-const INITIAL_RETRO_ENTRIES: RetroactiveSimulation[] = [
-  { periodMonth: 'Julho/2026', kmPrancha: 32500, kmPlataforma: 44200 },
-  { periodMonth: 'Agosto/2026', kmPrancha: 35800, kmPlataforma: 48900 },
-  { periodMonth: 'Setembro/2026', kmPrancha: 38100, kmPlataforma: 52400 },
-  { periodMonth: 'Outubro/2026', kmPrancha: 41300, kmPlataforma: 56100 },
-];
+const INITIAL_TRIGGER_MONTHS = getTriggerMonthsFromAnp(
+  INITIAL_ANP_HISTORY,
+  INITIAL_CONFIG.baseP0,
+  INITIAL_CONFIG.triggerThreshold
+);
+
+const INITIAL_RETRO_ENTRIES: RetroactiveSimulation[] = buildSyncedRetroEntries(INITIAL_TRIGGER_MONTHS);
 
 const INITIAL_AUDIT_LOG: HomologationRecord[] = [
   {
@@ -66,6 +68,7 @@ const INITIAL_AUDIT_LOG: HomologationRecord[] = [
 export default function ReajusteTarifarioPage() {
   const [activeTab, setActiveTab] = useState<'cockpit' | 'anp-history'>('cockpit');
   const [theme, setTheme] = useState<'dark' | 'light'>('dark');
+  const [contracts, setContracts] = useState<ContractConfig[]>(ENTERPRISE_CONTRACTS);
   const [config, setConfig] = useState<ContractConfig>(INITIAL_CONFIG);
   const [sliderP1, setSliderP1] = useState<number>(INITIAL_CONFIG.currentP1);
   const [isRefreshingAnp, setIsRefreshingAnp] = useState(false);
@@ -339,26 +342,105 @@ export default function ReajusteTarifarioPage() {
     setConfig(INITIAL_CONFIG);
     setSliderP1(INITIAL_CONFIG.currentP1);
     setIsHistoryModalOpen(false);
+    const initialTriggers = getTriggerMonthsFromAnp(
+      anpData,
+      INITIAL_CONFIG.baseP0,
+      INITIAL_CONFIG.triggerThreshold
+    );
+    setRetroEntries((prev) => buildSyncedRetroEntries(initialTriggers, prev));
     showToast('Base P0 restaurada para R$ 5,96/L para novas simulações de gatilho.');
-  }, [showToast]);
+  }, [anpData, showToast]);
 
   // Handle switching enterprise contract
   const handleSelectContract = useCallback(
     (newContract: ContractConfig) => {
       setConfig(newContract);
       setSliderP1(newContract.currentP1);
+      const newTriggerMonths = getTriggerMonthsFromAnp(
+        anpData,
+        newContract.baseP0,
+        newContract.triggerThreshold
+      );
+      setRetroEntries((prev) => buildSyncedRetroEntries(newTriggerMonths, prev));
       showToast(
-        `Contrato alterado para ${newContract.client} (${newContract.contractNumber}). Base P0: R$ ${newContract.baseP0.toFixed(2)}/L.`
+        `Contrato alterado para ${newContract.client}${newContract.contractNumber ? ` (${newContract.contractNumber})` : ''}. Base P0: R$ ${newContract.baseP0.toFixed(2)}/L.`
       );
     },
-    [showToast]
+    [anpData, showToast]
   );
 
-  // Handle custom contract parameter changes from modal
+  // Meses com gatilho detectados pelo sistema (ordenados cronologicamente)
+  const triggerMonths = useMemo(() => {
+    return getTriggerMonthsFromAnp(anpData, config.baseP0, config.triggerThreshold);
+  }, [anpData, config.baseP0, config.triggerThreshold]);
+
+  const triggerMonthsLabel = useMemo(() => {
+    if (triggerMonths.length === 0) return '';
+    if (triggerMonths.length === 1) return triggerMonths[0].periodMonth;
+    return `${triggerMonths[0].periodMonth} a ${triggerMonths[triggerMonths.length - 1].periodMonth}`;
+  }, [triggerMonths]);
+
+  const peakAnpRecord = useMemo(() => {
+    if (anpData.length === 0) return null;
+    return [...anpData].sort((a, b) => b.deltaPercent - a.deltaPercent)[0];
+  }, [anpData]);
+
+  // Sincronizar competências do retroativo diretamente com os meses apontados com gatilho
+  const handleSyncRetroWithTriggers = useCallback(() => {
+    const synced = buildSyncedRetroEntries(triggerMonths, retroEntries);
+    setRetroEntries(synced);
+    showToast(
+      `Competências sincronizadas com os ${triggerMonths.length} meses em que os gatilhos ocorreram.`
+    );
+  }, [triggerMonths, retroEntries, showToast]);
+
+  // Zerar quilometragens de todas as competências
+  const handleClearAllKm = useCallback(() => {
+    setRetroEntries((prev) =>
+      prev.map((e) => ({
+        ...e,
+        kmPrancha: 0,
+        kmPlataforma: 0,
+      }))
+    );
+    showToast('Quilometragens de todas as competências foram zeradas.');
+  }, [showToast]);
+
+  // Live contract parameter changes while editing in modal
+  const handleLiveUpdateContract = useCallback(
+    (updatedContract: ContractConfig) => {
+      setConfig(updatedContract);
+      setContracts((prev) =>
+        prev.map((c) => {
+          const isMatch =
+            (c.id && updatedContract.id && c.id === updatedContract.id) ||
+            (c.contractNumber &&
+              updatedContract.contractNumber &&
+              c.contractNumber === updatedContract.contractNumber) ||
+            c.client === updatedContract.client;
+          return isMatch ? updatedContract : c;
+        })
+      );
+    },
+    []
+  );
+
+  // Handle custom contract parameter changes saved from modal
   const handleSaveContract = useCallback(
     (updatedContract: ContractConfig) => {
       setConfig(updatedContract);
       setSliderP1(updatedContract.currentP1);
+      setContracts((prev) =>
+        prev.map((c) => {
+          const isMatch =
+            (c.id && updatedContract.id && c.id === updatedContract.id) ||
+            (c.contractNumber &&
+              updatedContract.contractNumber &&
+              c.contractNumber === updatedContract.contractNumber) ||
+            c.client === updatedContract.client;
+          return isMatch ? updatedContract : c;
+        })
+      );
       showToast(
         `Parâmetros atualizados para ${updatedContract.client}. Novo P0: R$ ${updatedContract.baseP0.toFixed(2)}/L · Limiar: ${(updatedContract.triggerThreshold * 100).toFixed(2)}%.`
       );
@@ -370,12 +452,23 @@ export default function ReajusteTarifarioPage() {
   const handleResetContractToDefault = useCallback(() => {
     const defaultMatched =
       ENTERPRISE_CONTRACTS.find(
-        (c) => c.contractNumber === config.contractNumber || c.id === config.id
+        (c) =>
+          (c.id && config.id && c.id === config.id) ||
+          (c.contractNumber && config.contractNumber && c.contractNumber === config.contractNumber) ||
+          c.client === config.client
       ) || ENTERPRISE_CONTRACTS[0];
     setConfig(defaultMatched);
     setSliderP1(defaultMatched.currentP1);
+    setContracts((prev) =>
+      prev.map((c) => {
+        const isMatch =
+          (c.id && defaultMatched.id && c.id === defaultMatched.id) ||
+          c.client === defaultMatched.client;
+        return isMatch ? defaultMatched : c;
+      })
+    );
     showToast(`Parâmetros restaurados para o padrão de ${defaultMatched.client}.`);
-  }, [config.contractNumber, config.id, showToast]);
+  }, [config.client, config.contractNumber, config.id, showToast]);
 
   return (
     <div className="min-h-screen bg-slate-100 dark:bg-[#0c1017] text-slate-900 dark:text-[#f8fafc] transition-colors duration-200">
@@ -407,7 +500,7 @@ export default function ReajusteTarifarioPage() {
               <span>Contratos</span>
               <span>&gt;</span>
               <ClientContractSwitcher
-                contracts={ENTERPRISE_CONTRACTS}
+                contracts={contracts}
                 currentContract={config}
                 onSelectContract={handleSelectContract}
                 onOpenSettings={() => setIsConfigModalOpen(true)}
@@ -511,7 +604,7 @@ export default function ReajusteTarifarioPage() {
             <TrendingUp className="w-4 h-4 shrink-0" />
             <span>Histórico ANP & Gráfico</span>
             <span className="px-1.5 py-0.5 rounded text-[10px] font-mono font-bold bg-red-500/15 text-red-600 dark:text-red-400 border border-red-500/30">
-              11 Gatilhos
+              {triggerMonths.length} Meses com Gatilho
             </span>
           </button>
         </div>
@@ -525,8 +618,14 @@ export default function ReajusteTarifarioPage() {
                 <span className="w-2 h-2 rounded-full bg-emerald-500 pulse-live"></span>
                 <span>
                   <strong>Série Histórica de Preços da ANP:</strong> Foram mapeados{' '}
-                  <strong className="text-red-600 dark:text-red-400">11 meses de disparo de gatilho (≥8%)</strong>{' '}
-                  em Mato Grosso do Sul, com pico de <strong>+21,81% em Out/2025</strong>.
+                  <strong className="text-red-600 dark:text-red-400">
+                    {triggerMonths.length} meses de disparo de gatilho (≥{(config.triggerThreshold * 100).toFixed(0)}%)
+                  </strong>{' '}
+                  em Mato Grosso do Sul, com pico de{' '}
+                  <strong>
+                    +{peakAnpRecord ? peakAnpRecord.deltaPercent.toFixed(2) : '23.49'}% em{' '}
+                    {peakAnpRecord ? peakAnpRecord.period : 'Out/2026'}
+                  </strong>.
                 </span>
               </div>
               <button
@@ -556,6 +655,11 @@ export default function ReajusteTarifarioPage() {
               scenario={activeScenario}
               entries={retroEntries}
               onUpdateEntries={setRetroEntries}
+              triggerMonthsCount={triggerMonths.length}
+              triggerMonthsLabel={triggerMonthsLabel}
+              onSyncWithTriggers={handleSyncRetroWithTriggers}
+              onClearKm={handleClearAllKm}
+              contractClient={config.client}
             />
 
             {/* SENSITIVITY SIMULATION MATRIX */}
@@ -641,6 +745,7 @@ export default function ReajusteTarifarioPage() {
         contract={config}
         onSaveContract={handleSaveContract}
         onResetToDefault={handleResetContractToDefault}
+        onLiveUpdate={handleLiveUpdateContract}
       />
     </div>
   );
