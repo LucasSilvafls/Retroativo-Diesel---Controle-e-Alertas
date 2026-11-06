@@ -44,6 +44,12 @@ export function AnpHistoryTable({
   const [newNotes, setNewNotes] = useState('Nova coleta da planilha semanal da ANP.');
   const [newSheetSource, setNewSheetSource] = useState('Boletim ANP MS Dez/2025');
 
+  // Dynamic available years
+  const availableYears = useMemo(() => {
+    const setYears = new Set(data.map((d) => d.year.toString()));
+    return Array.from(setYears).sort((a, b) => b.localeCompare(a));
+  }, [data]);
+
   // Filtered dataset
   const filteredRecords = useMemo(() => {
     return data.filter((item) => {
@@ -194,8 +200,11 @@ export function AnpHistoryTable({
               className="bg-slate-50 dark:bg-[#1c2432] border border-slate-300 dark:border-[#283548] rounded-lg px-2.5 py-1 text-xs text-slate-800 dark:text-white focus:border-emerald-500 focus:outline-hidden"
             >
               <option value="all">Todos os Anos</option>
-              <option value="2025">Ano 2025</option>
-              <option value="2024">Ano 2024</option>
+              {availableYears.map((yr) => (
+                <option key={yr} value={yr}>
+                  Ano {yr}
+                </option>
+              ))}
             </select>
           </div>
 
