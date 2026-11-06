@@ -42,3 +42,9 @@
   - [x] **Histórico 2026:** Tabela analítica e gráficos no app exibindo exclusivamente as 44 semanas oficiais de 2026.
   - [x] **Build de Produção:** Next.js 15 compilado com sucesso (`npm run build` 100% estático + rotas dinâmicas).
   - [x] **Testes End-to-End:** 6 testes integrados aprovados em [`test_e2e_homologacao.py`](file:///c:/Users/Administrador/Documents/01%20-%20PROJETOS/Retroativo%20Autom%C3%A1tico/test_e2e_homologacao.py).
+
+- [x] **Etapa 7: Apuração Retroativa Dinâmica & Vinculação aos Gatilhos Oficiais ANP**
+  - [x] **KM Inicial Zerado:** Valores de KM Prancha e Plataforma inicializados em 0 por padrão para preenchimento operacional, com seleção automática ao focar e placeholder `0`.
+  - [x] **Vinculação aos Meses com Gatilho:** Motor analítico em [`lib/anpUtils.ts`](file:///c:/Users/Administrador/Documents/01%20-%20PROJETOS/Retroativo%20Autom%C3%A1tico/lib/anpUtils.ts) extrai dinamicamente as 8 competências em 2026 em que a variação do diesel superou o gatilho contratual (Março/2026 a Outubro/2026).
+  - [x] **Ações Rápidas de Gestão:** Botões no painel para **Sincronizar Meses com Gatilho (8)** preservando inputs do usuário e **Zerar KM** para reinicialização rápida.
+  - [x] **Badges e Banners Dinâmicos:** Identificação visual de `Gatilho ANP (+XX.X%)` por competência e unificação dos contadores e textos informativos do cockpit.
