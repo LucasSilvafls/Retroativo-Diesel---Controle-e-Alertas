@@ -27,17 +27,32 @@ export function Header({
     <header className="sticky top-0 z-40 w-full border-b border-slate-700/60 dark:border-[#283548] bg-white/95 dark:bg-[#0c1017]/95 backdrop-blur-md px-4 sm:px-6 lg:px-8 py-3 transition-colors duration-200">
       <div className="max-w-[1680px] mx-auto flex items-center justify-between gap-4">
         {/* Brand */}
-        <div className="flex items-center py-0.5">
-          <div className="bg-white px-3.5 py-1.5 rounded-lg shadow-xs border border-slate-200/80 dark:border-slate-700/60 flex items-center transition-all hover:shadow-sm">
+        <div className="flex items-center gap-3 py-0.5">
+          <div className="flex items-center transition-transform hover:scale-[1.01]">
             <Image
-              src="https://lh3.googleusercontent.com/aida-public/AB6AXuD4RTQFMtrPNMq2x5i_mpAfkPyiwC-ffFPD-0U1Ad9y6o60SasOOJk49BNnOt2Y1itIXRrMxaib9pbknh_xlG92XBLvJdbV29OLWYhJAjzVbnrd3GKDPhrp2jz3gqAE8VX3NgVy5UUp1OmP8gABI5DUDBRbIlB35iSoJo3JgOW9TbEHsUI8oFuNQPC-XZFg1ZG1C_Pqm13-AGlmO6Fa69XOrK0uQCivqSoXDBN1BxA1mc7DApJRH1hF"
+              src="/casagrande-dark.png"
               alt="Casagrande Locações e Transportes"
               width={180}
               height={44}
-              className="h-8 sm:h-9 w-auto object-contain"
+              className="h-8 sm:h-9 w-auto object-contain hidden dark:block"
               priority
-              referrerPolicy="no-referrer"
             />
+            <Image
+              src="/casagrande-light.png"
+              alt="Casagrande Locações e Transportes"
+              width={180}
+              height={44}
+              className="h-8 sm:h-9 w-auto object-contain block dark:hidden"
+              priority
+            />
+          </div>
+          <div className="hidden xl:flex flex-col border-l border-slate-300 dark:border-[#283548] pl-3 leading-tight">
+            <span className="text-[10px] font-bold tracking-wider text-slate-700 dark:text-slate-300 uppercase font-mono">
+              Unidade CCO
+            </span>
+            <span className="text-[9px] text-slate-500 dark:text-slate-400 font-mono">
+              Reajuste Paramétrico
+            </span>
           </div>
         </div>
 

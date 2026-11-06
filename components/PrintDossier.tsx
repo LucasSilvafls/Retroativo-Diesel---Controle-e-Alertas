@@ -23,13 +23,12 @@ export function PrintDossier({ config, scenario, retroEntries }: PrintDossierPro
       <div className="border-b-2 border-black pb-4 flex items-center justify-between">
         <div>
           <Image
-            src="https://lh3.googleusercontent.com/aida-public/AB6AXuD4RTQFMtrPNMq2x5i_mpAfkPyiwC-ffFPD-0U1Ad9y6o60SasOOJk49BNnOt2Y1itIXRrMxaib9pbknh_xlG92XBLvJdbV29OLWYhJAjzVbnrd3GKDPhrp2jz3gqAE8VX3NgVy5UUp1OmP8gABI5DUDBRbIlB35iSoJo3JgOW9TbEHsUI8oFuNQPC-XZFg1ZG1C_Pqm13-AGlmO6Fa69XOrK0uQCivqSoXDBN1BxA1mc7DApJRH1hF"
+            src="/casagrande-light.png"
             alt="Casagrande"
             width={180}
             height={45}
             className="h-10 w-auto object-contain"
             priority
-            referrerPolicy="no-referrer"
           />
           <h1 className="text-xl font-bold mt-2">
             DOSSIÊ EXECUTIVO DE HOMOLOGAÇÃO DE REAJUSTE TARIFÁRIO
