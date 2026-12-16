@@ -15,8 +15,9 @@ from decimal import Decimal
 from pathlib import Path
 from datetime import date
 
-# Garantir PYTHONPATH
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+# Garantir PYTHONPATH (raiz do projeto)
+ROOT_DIR = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT_DIR))
 
 from engine.calc_engine import CalcEngine, to_decimal
 from engine.calc_types import (
@@ -41,7 +42,11 @@ class TestEndToEndHomologacao(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.excel_file = Path("2026 05 06 Histórico Diesel ANP MS.xlsx")
+        candidates = [
+            ROOT_DIR / "docs" / "referencias" / "2026 05 06 Histórico Diesel ANP MS.xlsx",
+            ROOT_DIR / "2026 05 06 Histórico Diesel ANP MS.xlsx",
+        ]
+        cls.excel_file = next((p for p in candidates if p.exists()), candidates[0])
 
     def test_01_extracao_dados_historicos_anp(self):
         """Valida que o extrator lê com fidelidade a base histórica oficial da ANP."""

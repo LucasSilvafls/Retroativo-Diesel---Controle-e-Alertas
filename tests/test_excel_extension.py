@@ -5,8 +5,14 @@ Teste automatizado de validação da rotina estendida de exportação Excel
 """
 import sys
 import os
+import tempfile
 import zipfile
 import xml.etree.ElementTree as ET
+from pathlib import Path
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
 
 if hasattr(sys.stdout, 'reconfigure'):
     sys.stdout.reconfigure(encoding='utf-8', errors='replace')
@@ -27,7 +33,15 @@ def test_geracao_workbook_completo():
         threshold_pct=8.0
     )
 
-    test_filename = "teste_validacao_final.xlsx"
+    test_filename = os.path.join(tempfile.gettempdir(), "teste_validacao_final.xlsx")
+    try:
+        _executar_validacoes(wb, test_filename)
+    finally:
+        if os.path.exists(test_filename):
+            os.remove(test_filename)
+
+
+def _executar_validacoes(wb, test_filename):
     wb.save(test_filename)
     assert os.path.exists(test_filename), "Arquivo Excel não foi criado!"
     print(f"1. Arquivo '{test_filename}' gerado com sucesso ({os.path.getsize(test_filename)} bytes).")
@@ -138,8 +152,6 @@ def test_geracao_workbook_completo():
                 ET.fromstring(z.read(name))
     print("   * Todos os arquivos XML internos são perfeitamente válidos e bem formados!")
 
-    # Limpeza
-    os.remove(test_filename)
     print("=" * 70)
     print("TODOS OS TESTES PASSARAM COM 100% DE SUCESSO!")
     print("=" * 70)

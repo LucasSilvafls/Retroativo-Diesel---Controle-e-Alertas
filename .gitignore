@@ -4,7 +4,11 @@ node_modules/
 coverage/
 *.log
 *.xlsx
+*.tsbuildinfo
 __pycache__/
 *.pyc
+.pytest_cache/
+.DS_Store
+Thumbs.db
 .env*
 !.env.example
