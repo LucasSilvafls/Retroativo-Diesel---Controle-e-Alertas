@@ -96,7 +96,7 @@ class TestEndToEndHomologacao(unittest.TestCase):
             peso_diesel=Decimal("0.3702"),
             tipo_gatilho=TipoGatilho.PONDERADO,
             percentual_gatilho=Decimal("8.00"),
-            componentes_adicionais_perc=Decimal("0.6500"),
+            componentes_adicionais_perc=Decimal("0.0000"),
             fator_customizado=Decimal("1.0872"),
             servicos=servicos,
         )
@@ -200,7 +200,7 @@ class TestEndToEndHomologacao(unittest.TestCase):
             peso_diesel=Decimal("0.3702"),
             tipo_gatilho=TipoGatilho.PONDERADO,
             percentual_gatilho=Decimal("8.00"),
-            componentes_adicionais_perc=Decimal("0.6500"),
+            componentes_adicionais_perc=Decimal("0.0000"),
             fator_customizado=Decimal("1.0872"),
             servicos=servicos,
         )

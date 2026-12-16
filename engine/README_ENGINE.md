@@ -31,15 +31,14 @@ $$\text{Impacto Puro}\% = \Delta D\% \times P_{\text{diesel}}$$
 * $P_{\text{diesel}}$: Peso pactuado do diesel no custo total ($0,3702$ ou $37,02\%$).
 * **Resultado:** $21,8121\% \times 37,02\% = +8,0748\%$.
 
-### 2.3. Variação Total Ponderada e Componentes Adicionais
-$$\text{Variação Total}\% = \text{Impacto Puro}\% + \text{Componentes Adicionais}\%$$
-* No contrato da Eldorado Celulose, há uma previsão pactuada de $+0,6500\%$ referente a insumos diretos vinculados ao diesel (como Arla 32 e lubrificantes) ou arredondamento de corte:
-$$\text{Variação Total}\% = 8,0748\% + 0,6500\% = 8,7248\%$$
+### 2.3. Variação Total Ponderada
+$$\text{Variação Total}\% = \text{Impacto Puro}\%$$
+* A variação ponderada reflete estritamente o impacto do combustível com base no peso contratual:
+$$\text{Variação Total}\% = 8,0748\%$$
 
 ### 2.4. Fator de Atualização Contratual ($F$)
 $$F = 1 + \left( \frac{\text{Variação Total}\%}{100} \right)$$
-* Fator puro: $1 + 0,080748 = \mathbf{1,0807}$
-* Fator acordado com adicionais: $1 + 0,087248 = \mathbf{1,0872}$ *(4 casas decimais)*.
+* Fator calculado: $1 + 0,080748 = \mathbf{1,0807}$ *(4 casas decimais)*.
 
 ### 2.5. Tarifas Unitárias Reajustadas ($T_1$)
 $$T_{1, s} = \text{round}(T_{0, s} \times F, 2)$$
@@ -110,7 +109,6 @@ const resultado = CalcEngine.calcularReajuste({
   peso_diesel: 0.3702,
   tipo_gatilho: 'PONDERADO',
   percentual_gatilho: 8.0,
-  componentes_adicionais_perc: 0.65,
   servicos: [
     { nome_servico: 'Transporte Prancha', unidade_medida: 'Km', tarifa_vigente: 8.62 },
     { nome_servico: 'Transporte Plataforma', unidade_medida: 'Km', tarifa_vigente: 6.10 }

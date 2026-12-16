@@ -43,7 +43,7 @@ class TestCalcEngineUnit(unittest.TestCase):
             peso_diesel=Decimal("0.3702"),
             tipo_gatilho=TipoGatilho.PONDERADO,
             percentual_gatilho=Decimal("8.00"),
-            componentes_adicionais_perc=Decimal("0.6500"),
+            componentes_adicionais_perc=Decimal("0.0000"),
             fator_customizado=Decimal("1.0872"),
             servicos=self.servicos_eldorado
         )
@@ -59,7 +59,7 @@ class TestCalcEngineUnit(unittest.TestCase):
 
         # Impacto diesel puro: 21.8120805... * 0.3702 = 8.07483... -> 8.0748%
         self.assertEqual(res.impacto_diesel_puro_perc, Decimal("8.0748"))
-        self.assertEqual(res.componentes_adicionais_perc, Decimal("0.6500"))
+        self.assertEqual(res.componentes_adicionais_perc, Decimal("0.0000"))
 
         # Fator acordado sobrescrito
         self.assertEqual(res.fator_atualizacao, Decimal("1.0872"))
@@ -218,7 +218,7 @@ class TestCalcEngineUnit(unittest.TestCase):
             peso_diesel=Decimal("0.3702"),
             tipo_gatilho=TipoGatilho.PONDERADO,
             percentual_gatilho=Decimal("8.00"),
-            componentes_adicionais_perc=Decimal("0.6500"),
+            componentes_adicionais_perc=Decimal("0.0000"),
             fator_customizado=Decimal("1.0872"),
             servicos=self.servicos_eldorado
         )

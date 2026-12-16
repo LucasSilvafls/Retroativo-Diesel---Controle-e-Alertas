@@ -3,6 +3,7 @@
 import React from 'react';
 import Image from 'next/image';
 import { ContractConfig, ScenarioResult, RetroactiveSimulation } from '@/lib/types';
+import { formatDateBR, formatThresholdPct } from '@/lib/anpUtils';
 
 interface PrintDossierProps {
   config: ContractConfig;
@@ -16,6 +17,8 @@ export function PrintDossier({ config, scenario, retroEntries }: PrintDossierPro
   const retroPrancha = totalKmPrancha * scenario.diffPrancha;
   const retroPlataforma = totalKmPlataforma * scenario.diffPlataforma;
   const totalRetro = retroPrancha + retroPlataforma;
+  const thresholdPct = config.triggerThreshold * 100;
+  const thresholdLabel = formatThresholdPct(thresholdPct);
 
   return (
     <div className="hidden print:block print-only text-black bg-white p-8 space-y-6 max-w-4xl mx-auto font-sans">
@@ -34,13 +37,20 @@ export function PrintDossier({ config, scenario, retroEntries }: PrintDossierPro
             DOSSIÊ EXECUTIVO DE HOMOLOGAÇÃO DE REAJUSTE TARIFÁRIO
           </h1>
           <p className="text-xs text-gray-600 font-mono">
-            Contrato #{config.contractNumber || 'S/N'} · Cliente: {config.client}
+            Contrato #{config.contractNumber || 'S/N'}{config.phaseName ? ` · ${config.phaseName}` : ''} · Cliente: {config.client}
+          </p>
+          <p className="text-[11px] text-gray-500 font-mono mt-0.5">
+            Vigência Contratual: {formatDateBR(config.startDate)} até {config.endDate ? formatDateBR(config.endDate) : 'Vigente'}
           </p>
         </div>
         <div className="text-right text-xs font-mono">
           <div>Emissão: {new Date().toLocaleDateString('pt-BR')}</div>
           <div>Fonte: {config.anpSource}</div>
-          <div className="font-bold text-sm text-green-800">Gatilho Disparado (≥ 8%)</div>
+          <div className={`font-bold text-sm ${scenario.isTrigger ? 'text-red-700' : 'text-green-800'}`}>
+            {scenario.isTrigger
+              ? `Gatilho Disparado (≥ ${thresholdLabel}%)`
+              : `Dentro do Limiar (< ${thresholdLabel}%)`}
+          </div>
         </div>
       </div>
 
@@ -60,8 +70,13 @@ export function PrintDossier({ config, scenario, retroEntries }: PrintDossierPro
           </div>
           <div>
             <span className="text-gray-500 block text-[10px]">Variação Bruta (ΔD)</span>
-            <strong>+{(scenario.deltaGross * 100).toFixed(4)}%</strong>
-            <div className="text-[10px] text-gray-500">Limiar: 8,00%</div>
+            <strong>
+              {scenario.deltaGross >= 0 ? '+' : ''}
+              {(scenario.deltaGross * 100).toFixed(4)}%
+            </strong>
+            <div className="text-[10px] text-gray-500">
+              Limiar: {thresholdPct.toFixed(2).replace('.', ',')}%
+            </div>
           </div>
           <div>
             <span className="text-gray-500 block text-[10px]">Reajuste Homologado</span>
@@ -155,7 +170,7 @@ export function PrintDossier({ config, scenario, retroEntries }: PrintDossierPro
         </div>
         <div>
           <div className="border-b border-black w-3/4 mx-auto mb-2"></div>
-          <strong>ELDORADO BRASIL CELULOSE S.A.</strong>
+          <strong>{config.client.toUpperCase()}</strong>
           <div className="text-gray-600">Gerência de Suprimentos & Logística Florestal</div>
         </div>
       </div>

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   Search,
   Flame,
@@ -13,9 +13,11 @@ import {
   Check,
   Calendar,
   Layers,
+  Clock,
+  Filter,
 } from 'lucide-react';
-import { AnpPriceRecord } from '@/lib/types';
-import { MONTH_NAMES_FULL } from '@/lib/anpUtils';
+import { AnpPriceRecord, ContractConfig, AnpScope } from '@/lib/types';
+import { MONTH_NAMES_FULL, isAnpRecordInContractRange, formatDateBR, formatThresholdPct } from '@/lib/anpUtils';
 import * as XLSX from 'xlsx';
 
 export interface MonthlyAggregatedRecord extends AnpPriceRecord {
@@ -29,6 +31,8 @@ interface AnpHistoryTableProps {
   onAddRecord: (record: AnpPriceRecord) => void;
   selectedRecordId?: string;
   currentBaseP0: number;
+  contractConfig?: ContractConfig;
+  anpScope?: AnpScope;
 }
 
 export function AnpHistoryTable({
@@ -37,21 +41,45 @@ export function AnpHistoryTable({
   onAddRecord,
   selectedRecordId,
   currentBaseP0,
+  contractConfig,
+  anpScope,
 }: AnpHistoryTableProps) {
   const [search, setSearch] = useState('');
   const [selectedYear, setSelectedYear] = useState<string>('all');
   const [onlyTriggers, setOnlyTriggers] = useState(false);
+  const hasContractRange = Boolean(
+    contractConfig && (contractConfig.startDate || contractConfig.endDate)
+  );
+  const [filterByContract, setFilterByContract] = useState(hasContractRange);
   const [viewGranularity, setViewGranularity] = useState<'weekly' | 'monthly'>('weekly');
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
+
+  // Parâmetros dinâmicos do contrato ativo
+  const effectiveBaseP0 = contractConfig?.baseP0 ?? currentBaseP0 ?? 5.96;
+  const effectiveThreshold = contractConfig?.triggerThreshold ?? 0.08;
+  const effectiveThresholdPct = effectiveThreshold * 100;
+  const effectiveThresholdLabel = formatThresholdPct(effectiveThresholdPct);
 
   // New Record Form State
   const [newPeriod, setNewPeriod] = useState('Dez/2025');
   const [newPrice, setNewPrice] = useState('7.35');
   const [newMinPrice, setNewMinPrice] = useState('7.10');
   const [newMaxPrice, setNewMaxPrice] = useState('7.60');
-  const [newBaseP0, setNewBaseP0] = useState(currentBaseP0.toFixed(2));
+  const [newBaseP0, setNewBaseP0] = useState(effectiveBaseP0.toFixed(2));
   const [newNotes, setNewNotes] = useState('Nova coleta da planilha semanal da ANP.');
   const [newSheetSource, setNewSheetSource] = useState('Boletim ANP MS Dez/2025');
+
+  // Sincroniza e reseta filtros sempre que o cliente ou fase for alterado
+  const contractKey = contractConfig
+    ? `${contractConfig.id || contractConfig.contractNumber || contractConfig.client}-${contractConfig.startDate || ''}-${contractConfig.endDate || ''}`
+    : '';
+
+  useEffect(() => {
+    // Ativa automaticamente o recorte da vigência contratual (data de início e fim)
+    setFilterByContract(hasContractRange);
+    setSelectedYear('all');
+    setSearch('');
+  }, [contractKey, hasContractRange]);
 
   // Dynamic available years
   const availableYears = useMemo(() => {
@@ -62,13 +90,42 @@ export function AnpHistoryTable({
   // Selected reference record from raw weekly data (used to match monthly selection highlighting)
   const selectedWeeklyRecord = useMemo(() => {
     if (!selectedRecordId) return null;
-    return data.find((r) => r.id === selectedRecordId) || null;
+    const cleanSel = selectedRecordId.replace('anp-tl-', 'anp-');
+    return data.find((r) => r.id === selectedRecordId || r.id.replace('anp-tl-', 'anp-') === cleanSel) || null;
   }, [data, selectedRecordId]);
 
-  // Monthly Consolidated Aggregation
+  // 1. Dataset normalizado com parâmetros contratuais ativos (P0 e Limiar de Gatilho)
+  const normalizedData = useMemo(() => {
+    return data.map((d) => {
+      const delta = ((d.dieselS10Price - effectiveBaseP0) / effectiveBaseP0) * 100;
+      const isTrigger = (d.dieselS10Price - effectiveBaseP0) / effectiveBaseP0 >= effectiveThreshold;
+      return {
+        ...d,
+        contractBaseP0: effectiveBaseP0,
+        deltaPercent: Number(delta.toFixed(2)),
+        triggerFired: isTrigger,
+      };
+    });
+  }, [data, effectiveBaseP0, effectiveThreshold]);
+
+  // 2. Dataset delimitado pela vigência/fase do contrato quando o filtro estiver ativo
+  const scopedData = useMemo(() => {
+    if (
+      filterByContract &&
+      contractConfig &&
+      (contractConfig.startDate || contractConfig.endDate)
+    ) {
+      return normalizedData.filter((d) =>
+        isAnpRecordInContractRange(d, contractConfig.startDate, contractConfig.endDate)
+      );
+    }
+    return normalizedData;
+  }, [normalizedData, filterByContract, contractConfig]);
+
+  // 3. Agregação Mensal Consolidada (delimitada pelo período ativo do contrato)
   const monthlyRecords = useMemo<MonthlyAggregatedRecord[]>(() => {
     const map = new Map<string, AnpPriceRecord[]>();
-    data.forEach((rec) => {
+    scopedData.forEach((rec) => {
       const key = `${rec.year}-${String(rec.month).padStart(2, '0')}`;
       if (!map.has(key)) map.set(key, []);
       map.get(key)!.push(rec);
@@ -81,11 +138,11 @@ export function AnpHistoryTable({
       const month = parseInt(monthStr, 10);
       const count = records.length;
       const avgPrice = records.reduce((acc, r) => acc + r.dieselS10Price, 0) / count;
-      const avgBaseP0 = records.reduce((acc, r) => acc + r.contractBaseP0, 0) / count;
+      const avgBaseP0 = effectiveBaseP0;
       const minP = Math.min(...records.map((r) => r.minPrice));
       const maxP = Math.max(...records.map((r) => r.maxPrice));
       const delta = ((avgPrice - avgBaseP0) / avgBaseP0) * 100;
-      const isTrigger = delta >= 8.0;
+      const isTrigger = delta >= effectiveThresholdPct;
       const triggerWeeksCount = records.filter((r) => r.triggerFired).length;
       const monthName = MONTH_NAMES_FULL[month - 1] || `Mês ${month}`;
 
@@ -116,14 +173,14 @@ export function AnpHistoryTable({
     });
 
     return list;
-  }, [data]);
+  }, [scopedData, effectiveBaseP0, effectiveThresholdPct]);
 
-  // Active dataset according to selected granularity (weekly or monthly)
+  // 4. Active dataset according to selected granularity (weekly or monthly)
   const activeDataset = useMemo(() => {
-    return viewGranularity === 'weekly' ? data : monthlyRecords;
-  }, [viewGranularity, data, monthlyRecords]);
+    return viewGranularity === 'weekly' ? scopedData : monthlyRecords;
+  }, [viewGranularity, scopedData, monthlyRecords]);
 
-  // Filtered dataset
+  // 5. Filtered dataset
   const filteredRecords = useMemo(() => {
     return activeDataset.filter((item) => {
       // Year filter
@@ -155,10 +212,11 @@ export function AnpHistoryTable({
     const rows = [
       [
         isMonthly
-          ? 'HISTÓRICO MENSAL CONSOLIDADO DE PREÇOS ANP DIESEL S-10 - CASAGRANDE & ELDORADO BRASIL'
-          : 'HISTÓRICO DE PREÇOS ANP DIESEL S-10 - CASAGRANDE & ELDORADO BRASIL',
+          ? `HISTÓRICO MENSAL CONSOLIDADO DE PREÇOS ANP DIESEL S-10 - ${contractConfig?.client ? contractConfig.client.toUpperCase() : 'CASAGRANDE'}`
+          : `HISTÓRICO DE PREÇOS ANP DIESEL S-10 - ${contractConfig?.client ? contractConfig.client.toUpperCase() : 'CASAGRANDE'}`,
       ],
       ['Praça / Região:', 'Mato Grosso do Sul (MS) / Três Lagoas'],
+      ['Contrato / Fase:', contractConfig?.phaseName || contractConfig?.contractNumber || 'Vigente'],
       ['Data da Exportação:', new Date().toLocaleDateString('pt-BR')],
       ['Modo de Visualização:', isMonthly ? 'Consolidado Mensal' : 'Semanas Oficiais'],
       [],
@@ -198,12 +256,12 @@ export function AnpHistoryTable({
             item.year,
             item.month,
             item.weeksCount ?? 1,
-            item.dieselS10Price.toFixed(2),
-            item.minPrice.toFixed(2),
-            item.maxPrice.toFixed(2),
-            item.contractBaseP0.toFixed(2),
-            `${item.deltaPercent.toFixed(2)}%`,
-            item.triggerFired ? 'GATILHO DISPARADO (≥8%)' : 'DENTRO DO LIMIAR',
+            item.dieselS10Price,
+            item.minPrice,
+            item.maxPrice,
+            item.contractBaseP0,
+            item.deltaPercent / 100,
+            item.triggerFired ? `GATILHO DISPARADO (≥${effectiveThresholdLabel}%)` : 'DENTRO DO LIMIAR',
             item.sourceSheet,
             item.notes,
           ];
@@ -212,12 +270,12 @@ export function AnpHistoryTable({
           d.period,
           d.year,
           d.month,
-          d.dieselS10Price.toFixed(2),
-          d.minPrice.toFixed(2),
-          d.maxPrice.toFixed(2),
-          d.contractBaseP0.toFixed(2),
-          `${d.deltaPercent.toFixed(2)}%`,
-          d.triggerFired ? 'GATILHO DISPARADO (≥8%)' : 'DENTRO DO LIMIAR',
+          d.dieselS10Price,
+          d.minPrice,
+          d.maxPrice,
+          d.contractBaseP0,
+          d.deltaPercent / 100,
+          d.triggerFired ? `GATILHO DISPARADO (≥${effectiveThresholdLabel}%)` : 'DENTRO DO LIMIAR',
           d.sourceSheet,
           d.notes,
         ];
@@ -225,6 +283,26 @@ export function AnpHistoryTable({
     ];
 
     const ws = XLSX.utils.aoa_to_sheet(rows);
+
+    // Formatação numérica explícita (sem converter números em strings)
+    const range = XLSX.utils.decode_range(ws['!ref'] || 'A1');
+    for (let R = 7; R <= range.e.r; ++R) {
+      const priceCols = isMonthly ? [4, 5, 6, 7] : [3, 4, 5, 6];
+      for (const c of priceCols) {
+        const cell = ws[XLSX.utils.encode_cell({ r: R, c })];
+        if (cell && typeof cell.v === 'number') {
+          cell.t = 'n';
+          cell.z = '"R$ "#,##0.00';
+        }
+      }
+      const deltaCol = isMonthly ? 8 : 7;
+      const cellDelta = ws[XLSX.utils.encode_cell({ r: R, c: deltaCol })];
+      if (cellDelta && typeof cellDelta.v === 'number') {
+        cellDelta.t = 'n';
+        cellDelta.z = '0.00%';
+      }
+    }
+
     XLSX.utils.book_append_sheet(wb, ws, isMonthly ? 'Precos_ANP_Mensal' : 'Preços_ANP_Diesel');
     const prefix = isMonthly ? 'Planilha_Historico_ANP_Mensal_Diesel_S10' : 'Planilha_Historico_ANP_Diesel_S10';
     XLSX.writeFile(wb, `${prefix}_${new Date().toISOString().slice(0, 10)}.xlsx`);
@@ -234,8 +312,8 @@ export function AnpHistoryTable({
     e.preventDefault();
     const priceNum = parseFloat(newPrice);
     const baseP0Num = parseFloat(newBaseP0) || currentBaseP0;
-    const delta = ((priceNum - baseP0Num) / baseP0Num) * 100;
-    const isTrigger = delta >= 8.0;
+    const delta = baseP0Num > 0 ? ((priceNum - baseP0Num) / baseP0Num) * 100 : 0;
+    const isTrigger = delta >= effectiveThresholdPct;
 
     const record: AnpPriceRecord = {
       id: `anp-${Date.now()}`,
@@ -359,6 +437,26 @@ export function AnpHistoryTable({
             </select>
           </div>
 
+          {contractConfig && (contractConfig.startDate || contractConfig.endDate) && (
+            <button
+              type="button"
+              onClick={() => setFilterByContract((prev) => !prev)}
+              className={`px-3 py-1 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer border ${
+                filterByContract
+                  ? 'bg-emerald-600 text-white border-emerald-500 shadow-xs ring-1 ring-emerald-400/50'
+                  : 'bg-slate-100 dark:bg-[#1c2432] text-slate-600 dark:text-slate-400 border-slate-300 dark:border-[#283548] hover:bg-slate-200'
+              }`}
+              title="Alternar entre o período exclusivo de vigência deste contrato e o ano completo"
+            >
+              <Clock className="w-3.5 h-3.5" />
+              <span>
+                {filterByContract
+                  ? `Apenas Vigência (${contractConfig.phaseName || 'Fase Ativa'})`
+                  : 'Exibir Ano Completo (Todos os Meses de 2026)'}
+              </span>
+            </button>
+          )}
+
           <label className="flex items-center gap-1.5 text-xs text-slate-700 dark:text-slate-300 cursor-pointer select-none">
             <input
               type="checkbox"
@@ -368,7 +466,7 @@ export function AnpHistoryTable({
             />
             <span className="flex items-center gap-1 font-semibold text-red-600 dark:text-red-400">
               <Flame className="w-3.5 h-3.5" />
-              Apenas Gatilhos Disparados (≥ 8%)
+              Apenas Gatilhos Disparados (≥ {effectiveThresholdLabel}%)
             </span>
           </label>
 
@@ -405,8 +503,10 @@ export function AnpHistoryTable({
             ) : (
               filteredRecords.map((item) => {
                 const monthlyItem = item as MonthlyAggregatedRecord;
+                const cleanSel = (selectedRecordId || '').replace('anp-tl-', 'anp-');
                 const isSelected =
                   selectedRecordId === item.id ||
+                  item.id.replace('anp-tl-', 'anp-') === cleanSel ||
                   (viewGranularity === 'monthly' &&
                     selectedWeeklyRecord &&
                     selectedWeeklyRecord.year === item.year &&
@@ -427,7 +527,14 @@ export function AnpHistoryTable({
                         <Flame className="w-3.5 h-3.5 text-red-500 shrink-0" />
                       )}
                       <div>
-                        <span>{item.period}</span>
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span>{item.period}</span>
+                          {!filterByContract && contractConfig && (contractConfig.startDate || contractConfig.endDate) && isAnpRecordInContractRange(item, contractConfig.startDate, contractConfig.endDate) && (
+                            <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[9.5px] font-mono font-bold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30">
+                              Vigência Ativa
+                            </span>
+                          )}
+                        </div>
                         {viewGranularity === 'monthly' && (
                           <span className="block text-[10px] text-slate-400 dark:text-slate-500 font-normal font-sans">
                             {monthlyItem.weeksCount} {monthlyItem.weeksCount === 1 ? 'semana apurada' : 'semanas apuradas'}
@@ -458,12 +565,12 @@ export function AnpHistoryTable({
                       {item.triggerFired ? (
                         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-red-500/10 text-red-600 dark:text-red-400 border border-red-500/30">
                           <AlertTriangle className="w-3 h-3" />
-                          DISPARADO (≥ 8%)
+                          DISPARADO (≥ {effectiveThresholdLabel}%)
                         </span>
                       ) : (
                         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300">
                           <CheckCircle className="w-3 h-3 text-slate-500" />
-                          Limiar OK
+                          Limiar OK (&lt; {effectiveThresholdLabel}%)
                         </span>
                       )}
                     </td>

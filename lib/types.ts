@@ -1,11 +1,17 @@
+export type AnpScope = 'MS' | 'TRES_LAGOAS';
+
 export interface ContractConfig {
   id?: string;
   contractNumber: string;
   client: string;
   shortName?: string;
+  phaseName?: string; // Ex: 'Fase 1 (Até 03/07/2026)' ou 'Fase 2 (A partir de 04/07/2026)'
+  startDate: string; // Data de início da vigência (Ex: '01/01/2026' ou '2026-01-01')
+  endDate?: string; // Data de término da vigência (Ex: '03/07/2026' ou vazio para vigente)
   segment?: string;
   location: string;
-  status: 'Ativo & Operacional' | 'Em Revisão' | 'Homologado';
+  defaultAnpScope?: AnpScope; // Praça ANP preferencial: 'MS' (Estado) ou 'TRES_LAGOAS' (Município)
+  status: 'Ativo & Operacional' | 'Em Revisão' | 'Homologado' | 'Encerrado / Fase Concluída';
   baseP0: number; // R$ / L
   baseDate: string;
   currentP1: number; // R$ / L
@@ -13,7 +19,6 @@ export interface ContractConfig {
   anpSource: string;
   dieselWeight: number; // 0.3702 (37.02%)
   triggerThreshold: number; // 0.08 (8.00%)
-  additionalComponents: number; // 0.0065 (0.65%)
   tariffs: {
     prancha: {
       id: 'prancha';
@@ -35,7 +40,7 @@ export interface ScenarioResult {
   p1: number;
   deltaGross: number; // (P1 - P0) / P0
   deltaWeighted: number; // deltaGross * weight
-  deltaApproved: number; // deltaWeighted + addComponents
+  deltaApproved: number; // Variação homologada (igual a deltaWeighted, sem componentes adicionais)
   multiplier: number; // 1 + deltaApproved
   ratePrancha: number;
   ratePlataforma: number;
@@ -72,11 +77,13 @@ export interface RetroactiveSimulation {
 
 export interface AnpPriceRecord {
   id: string;
-  period: string; // e.g. "Out/2025"
+  period: string; // e.g. "Out/2025" ou "25/10 a 31/10/2026"
   year: number;
   month: number;
   region: string; // "Mato Grosso do Sul (MS)"
-  subRegion: string; // "Três Lagoas / Leste MS"
+  subRegion: string; // "Três Lagoas / Leste MS" ou "Pesquisa Oficial ANP - 33 Postos"
+  municipio?: string; // "MATO GROSSO DO SUL (ESTADO)" ou "TRÊS LAGOAS"
+  scope?: AnpScope; // 'MS' ou 'TRES_LAGOAS'
   dieselS10Price: number; // R$/L
   minPrice: number;
   maxPrice: number;

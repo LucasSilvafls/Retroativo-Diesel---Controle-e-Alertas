@@ -3,7 +3,7 @@
 import React from 'react';
 import Image from 'next/image';
 import { Sun, Moon, RefreshCw } from 'lucide-react';
-import { ContractConfig } from '@/lib/types';
+import { ContractConfig, AnpScope } from '@/lib/types';
 
 interface HeaderProps {
   config: ContractConfig;
@@ -13,6 +13,8 @@ interface HeaderProps {
   isRefreshingAnp: boolean;
   onOpenHistory?: () => void;
   onOpenAnpTracker?: () => void;
+  anpScope?: AnpScope;
+  currentScopePrice?: number;
 }
 
 export function Header({
@@ -22,6 +24,8 @@ export function Header({
   onRefreshAnp,
   isRefreshingAnp,
   onOpenAnpTracker,
+  anpScope = 'MS',
+  currentScopePrice,
 }: HeaderProps) {
   return (
     <header className="sticky top-0 z-40 w-full border-b border-slate-700/60 dark:border-[#283548] bg-white/95 dark:bg-[#0c1017]/95 backdrop-blur-md px-4 sm:px-6 lg:px-8 py-3 transition-colors duration-200">
@@ -64,10 +68,10 @@ export function Header({
               ANP:
             </span>
             <span className="font-mono-tabular font-bold text-emerald-600 dark:text-emerald-400 whitespace-nowrap">
-              R$ {config.currentP1.toFixed(2)}/L
+              R$ {(currentScopePrice ?? config.currentP1).toFixed(2)}/L
             </span>
             <span className="hidden lg:inline text-[10px] text-slate-400 dark:text-slate-500 border-l border-slate-300 dark:border-slate-700 pl-2">
-              MS ({config.currentDate})
+              {anpScope === 'TRES_LAGOAS' ? 'Três Lagoas' : 'MS'} ({config.currentDate})
             </span>
           </div>
 

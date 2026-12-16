@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useMemo, useRef } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import {
   TrendingUp,
   AlertTriangle,
@@ -15,12 +15,18 @@ import {
   MousePointerClick,
   Filter,
 } from 'lucide-react';
-import { AnpPriceRecord } from '@/lib/types';
+import { AnpPriceRecord, ContractConfig, ScenarioResult, AnpScope } from '@/lib/types';
+import { isAnpRecordInContractRange, formatDateBR, parseWeekRange, formatThresholdPct } from '@/lib/anpUtils';
 
 interface AnpChartProps {
   data: AnpPriceRecord[];
   onSelectRecord: (record: AnpPriceRecord) => void;
   selectedRecordId?: string;
+  contractConfig?: ContractConfig;
+  currentSimulatorP1?: number;
+  activeScenario?: ScenarioResult;
+  officialP1?: number;
+  anpScope?: AnpScope;
 }
 
 const MONTH_NAMES = [
@@ -63,11 +69,35 @@ interface MonthlyRecord {
   sampleRecord: AnpPriceRecord;
 }
 
-export function AnpChart({ data, onSelectRecord, selectedRecordId }: AnpChartProps) {
+export function AnpChart({
+  data,
+  onSelectRecord,
+  selectedRecordId,
+  contractConfig,
+  currentSimulatorP1,
+  activeScenario,
+  officialP1,
+  anpScope,
+}: AnpChartProps) {
   // Chart Modes & View Controls
   const [viewMode, setViewMode] = useState<'variation' | 'price'>('variation');
   const [granularity, setGranularity] = useState<'weekly' | 'monthly'>('weekly');
-  const [filterPeriod, setFilterPeriod] = useState<string>('all');
+
+  const hasContractRange = Boolean(
+    contractConfig && (contractConfig.startDate || contractConfig.endDate)
+  );
+
+  // Por padrão, acompanha automaticamente a vigência do contrato (data de início e fim definidas nos parâmetros)
+  const [filterPeriod, setFilterPeriod] = useState<string>(hasContractRange ? 'contract' : 'all');
+
+  const contractRangeKey = contractConfig
+    ? `${contractConfig.id || contractConfig.contractNumber || contractConfig.client}-${contractConfig.startDate || ''}-${contractConfig.endDate || ''}`
+    : '';
+
+  useEffect(() => {
+    setFilterPeriod(hasContractRange ? 'contract' : 'all');
+  }, [contractRangeKey, hasContractRange]);
+
   const [labelDensity, setLabelDensity] = useState<'smart' | 'all' | 'none'>('smart');
 
   // Interactive Hover State
@@ -88,36 +118,88 @@ export function AnpChart({ data, onSelectRecord, selectedRecordId }: AnpChartPro
     return `${availableYears[availableYears.length - 1]}-${availableYears[0]}`;
   }, [availableYears]);
 
-  // Filter raw data
+  // Parâmetros dinâmicos do contrato ativo
+  const effectiveBaseP0 = contractConfig?.baseP0 ?? 5.96;
+  const effectiveThreshold = contractConfig?.triggerThreshold ?? 0.08;
+  const effectiveThresholdPct = effectiveThreshold * 100;
+  const effectiveThresholdLabel = formatThresholdPct(effectiveThresholdPct);
+  const effectiveTriggerPrice = effectiveBaseP0 * (1 + effectiveThreshold);
+
+  const isSimulating = Boolean(
+    currentSimulatorP1 &&
+    officialP1 &&
+    Math.abs(currentSimulatorP1 - officialP1) > 0.01
+  );
+
+  const simulatedDeltaPct = activeScenario
+    ? activeScenario.deltaGross * 100
+    : currentSimulatorP1
+    ? ((currentSimulatorP1 - effectiveBaseP0) / effectiveBaseP0) * 100
+    : 0;
+
+  const isRecordSelected = (recId?: string) => {
+    if (!recId || !selectedRecordId) return false;
+    if (recId === selectedRecordId) return true;
+    const cleanA = recId.replace('anp-tl-', 'anp-');
+    const cleanB = selectedRecordId.replace('anp-tl-', 'anp-');
+    return cleanA === cleanB;
+  };
+
+  // 1. Enriquecimento dinâmico com parâmetros do contrato ativo (sempre sincronizado com P0 e Limiar)
+  const enrichedData = useMemo(() => {
+    return data.map((d) => {
+      const delta = effectiveBaseP0 > 0 ? ((d.dieselS10Price - effectiveBaseP0) / effectiveBaseP0) * 100 : 0;
+      const isTrigger = effectiveBaseP0 > 0 && (d.dieselS10Price - effectiveBaseP0) / effectiveBaseP0 >= effectiveThreshold;
+      return {
+        ...d,
+        contractBaseP0: effectiveBaseP0,
+        deltaPercent: Number(delta.toFixed(2)),
+        triggerFired: isTrigger,
+      };
+    });
+  }, [data, effectiveBaseP0, effectiveThreshold]);
+
+  // 2. Aplicação do filtro de período (vigência do contrato ativa por padrão)
   const filteredRawData = useMemo(() => {
+    const contractScoped = hasContractRange && contractConfig
+      ? enrichedData.filter((d) =>
+          isAnpRecordInContractRange(d, contractConfig.startDate, contractConfig.endDate)
+        )
+      : enrichedData;
+
+    if (filterPeriod === 'contract' && hasContractRange) {
+      return contractScoped;
+    }
     if (filterPeriod === 'triggers') {
-      return data.filter((d) => d.triggerFired);
+      return contractScoped.filter((d) => d.triggerFired);
     }
     if (filterPeriod === 'normal') {
-      return data.filter((d) => !d.triggerFired);
+      return contractScoped.filter((d) => !d.triggerFired);
     }
     if (filterPeriod === 'last12') {
-      // Data is usually descending; last 12 weeks are the top 12
-      return data.slice(0, 12);
+      // Data is usually descending; last 12 weeks are the top 12 within active scope
+      return contractScoped.slice(0, 12);
     }
     if (filterPeriod !== 'all') {
       const yr = parseInt(filterPeriod, 10);
       if (!isNaN(yr)) {
-        return data.filter((d) => d.year === yr);
+        return enrichedData.filter((d) => d.year === yr);
       }
     }
-    return data;
-  }, [data, filterPeriod]);
+    return enrichedData;
+  }, [enrichedData, filterPeriod, contractConfig, hasContractRange]);
 
   // CHRONOLOGICAL SORTING: Oldest to Newest (Left to Right on X-axis)
-  // This solves the critical bug where time flowed backwards in the original chart!
+  // Utiliza parseWeekRange para alinhamento temporal cronológico estrito de cada semana
   const chronologicalWeeklyData = useMemo(() => {
     return [...filteredRawData].sort((a, b) => {
+      const wA = parseWeekRange(a.period, a.year);
+      const wB = parseWeekRange(b.period, b.year);
+      if (wA && wB) {
+        return wA.midDate.getTime() - wB.midDate.getTime();
+      }
       if (a.year !== b.year) return a.year - b.year;
-      if (a.month !== b.month) return a.month - b.month;
-      const dayA = parseInt(a.period.slice(0, 2), 10) || 0;
-      const dayB = parseInt(b.period.slice(0, 2), 10) || 0;
-      return dayA - dayB;
+      return a.month - b.month;
     });
   }, [filteredRawData]);
 
@@ -131,17 +213,19 @@ export function AnpChart({ data, onSelectRecord, selectedRecordId }: AnpChartPro
     });
 
     const result: MonthlyRecord[] = [];
-    map.forEach((records, key) => {
+    const sortedKeys = Array.from(map.keys()).sort();
+    sortedKeys.forEach((key) => {
+      const records = map.get(key)!;
       const [yearStr, monthStr] = key.split('-');
       const year = parseInt(yearStr, 10);
       const month = parseInt(monthStr, 10);
       const count = records.length;
       const avgPrice = records.reduce((acc, r) => acc + r.dieselS10Price, 0) / count;
-      const avgBaseP0 = records.reduce((acc, r) => acc + r.contractBaseP0, 0) / count;
+      const avgBaseP0 = effectiveBaseP0;
       const minP = Math.min(...records.map((r) => r.minPrice));
       const maxP = Math.max(...records.map((r) => r.maxPrice));
       const delta = ((avgPrice - avgBaseP0) / avgBaseP0) * 100;
-      const isTrigger = delta >= 8.0;
+      const isTrigger = delta >= effectiveThresholdPct;
       const monthShort = MONTH_NAMES[month - 1] || `Mês ${month}`;
 
       result.push({
@@ -162,7 +246,7 @@ export function AnpChart({ data, onSelectRecord, selectedRecordId }: AnpChartPro
     });
 
     return result;
-  }, [chronologicalWeeklyData]);
+  }, [chronologicalWeeklyData, effectiveBaseP0, effectiveThresholdPct]);
 
   // Active dataset depending on selected granularity
   const activeDataCount =
@@ -248,33 +332,79 @@ export function AnpChart({ data, onSelectRecord, selectedRecordId }: AnpChartPro
   // SVG Canvas Dimensions
   const svgWidth = 1000;
   const svgHeight = 380;
-  const padding = { top: 40, right: 35, bottom: 65, left: 65 };
+  const padding = { top: 44, right: 76, bottom: 65, left: 65 };
   const chartWidth = svgWidth - padding.left - padding.right;
   const chartHeight = svgHeight - padding.top - padding.bottom;
 
   // Chart Coordinate Scales
-  const maxVarVal = useMemo(() => {
-    const list =
-      granularity === 'weekly'
+  const { minVarVal, maxVarVal, varGridTicks } = useMemo(() => {
+    const list = [
+      ...(granularity === 'weekly'
         ? chronologicalWeeklyData.map((d) => d.deltaPercent)
-        : chronologicalMonthlyData.map((d) => d.deltaPercent);
-    const highest = Math.max(...list, 10);
-    return Math.ceil(highest / 5) * 5 + 2; // e.g. 25% -> 27%
-  }, [chronologicalWeeklyData, chronologicalMonthlyData, granularity]);
+        : chronologicalMonthlyData.map((d) => d.deltaPercent)),
+      effectiveThresholdPct,
+      ...(currentSimulatorP1 !== undefined ? [simulatedDeltaPct] : []),
+    ];
+    const highest = Math.max(...list, effectiveThresholdPct, 10);
+    const lowest = Math.min(...list, 0);
+    const maxV = Math.ceil(highest / 5) * 5 + 2;
+    const minV = lowest < 0 ? Math.floor(lowest / 5) * 5 - 2 : 0;
 
-  const minVarVal = 0; // Baseline 0%
+    const range = maxV - minV;
+    const step = range > 35 ? 10 : 5;
+    const startTick = Math.ceil(minV / step) * step;
+    const ticks: number[] = [];
+    for (let v = startTick; v <= maxV; v += step) {
+      // Evita sobreposição visual com a linha do limiar contratual
+      if (Math.abs(v - effectiveThresholdPct) < (range > 25 ? 1.8 : 1.2)) continue;
+      ticks.push(v);
+    }
+    if (minV < 0 && !ticks.includes(0) && Math.abs(effectiveThresholdPct) >= 1.2) {
+      ticks.push(0);
+      ticks.sort((a, b) => a - b);
+    }
 
-  const { minPriceVal, maxPriceVal } = useMemo(() => {
-    const prices =
-      granularity === 'weekly'
+    return { minVarVal: minV, maxVarVal: maxV, varGridTicks: ticks };
+  }, [
+    chronologicalWeeklyData,
+    chronologicalMonthlyData,
+    granularity,
+    effectiveThresholdPct,
+    currentSimulatorP1,
+    simulatedDeltaPct,
+  ]);
+
+  const { minPriceVal, maxPriceVal, priceGridTicks } = useMemo(() => {
+    const prices = [
+      ...(granularity === 'weekly'
         ? chronologicalWeeklyData.flatMap((d) => [d.dieselS10Price, d.contractBaseP0])
-        : chronologicalMonthlyData.flatMap((d) => [d.dieselS10Price, d.contractBaseP0]);
+        : chronologicalMonthlyData.flatMap((d) => [d.dieselS10Price, d.contractBaseP0])),
+      effectiveBaseP0,
+      effectiveTriggerPrice,
+      ...(currentSimulatorP1 ? [currentSimulatorP1] : []),
+    ];
 
-    if (prices.length === 0) return { minPriceVal: 5.5, maxPriceVal: 8.0 };
-    const minP = Math.floor(Math.min(...prices) * 10) / 10 - 0.2;
-    const maxP = Math.ceil(Math.max(...prices) * 10) / 10 + 0.2;
-    return { minPriceVal: Math.max(4.5, minP), maxPriceVal: Math.max(minP + 1.0, maxP) };
-  }, [chronologicalWeeklyData, chronologicalMonthlyData, granularity]);
+    if (prices.length === 0) {
+      return { minPriceVal: 5.5, maxPriceVal: 8.0, priceGridTicks: [5.5, 6.0, 6.5, 7.0, 7.5, 8.0] };
+    }
+    const minP = Math.max(4.0, Math.floor(Math.min(...prices) * 10) / 10 - 0.2);
+    const maxP = Math.max(minP + 1.0, Math.ceil(Math.max(...prices) * 10) / 10 + 0.25);
+
+    const ticks: number[] = [];
+    const firstTick = Math.ceil(minP * 2) / 2;
+    for (let v = firstTick; v <= maxP + 0.001; v += 0.5) {
+      ticks.push(Number(v.toFixed(2)));
+    }
+
+    return { minPriceVal: minP, maxPriceVal: maxP, priceGridTicks: ticks };
+  }, [
+    chronologicalWeeklyData,
+    chronologicalMonthlyData,
+    granularity,
+    effectiveBaseP0,
+    effectiveTriggerPrice,
+    currentSimulatorP1,
+  ]);
 
   // Coordinates helper
   const getX = (index: number, count: number) => {
@@ -292,7 +422,9 @@ export function AnpChart({ data, onSelectRecord, selectedRecordId }: AnpChartPro
     return padding.top + chartHeight - normalized * chartHeight;
   };
 
-  const triggerThresholdY = getVarY(8.0);
+  const triggerThresholdY = getVarY(effectiveThresholdPct);
+  const triggerPriceY = getPriceY(effectiveTriggerPrice);
+  const zeroVarY = getVarY(0);
 
   // Line paths for Variation Mode
   const variationPoints = (
@@ -407,16 +539,33 @@ export function AnpChart({ data, onSelectRecord, selectedRecordId }: AnpChartPro
             <span className="p-1.5 rounded-lg bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30">
               <TrendingUp className="w-4 h-4" />
             </span>
-            <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
-              Gráfico Evolutivo: Histórico ANP & Meses com Gatilho
+            <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2 flex-wrap">
+              <span>Gráfico Evolutivo: Histórico ANP & Meses com Gatilho</span>
               <span className="text-[11px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 font-semibold">
                 Série Cronológica Oficial
               </span>
+              {contractConfig && (
+                <span className="text-[11px] font-mono px-2.5 py-0.5 rounded-full bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 font-semibold flex items-center gap-1.5">
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
+                  <span>{contractConfig.phaseName || contractConfig.contractNumber}</span>
+                  {filterPeriod === 'contract' && (
+                    <span className="bg-emerald-600 text-white px-1.5 py-0.2 rounded text-[9.5px] font-bold">
+                      Filtro Ativo
+                    </span>
+                  )}
+                </span>
+              )}
+              {isSimulating && (
+                <span className="text-[11px] font-mono px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-500/40 font-bold flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5 text-emerald-500 animate-spin" />
+                  <span>Simulador: R$ {currentSimulatorP1?.toFixed(2)}/L ({simulatedDeltaPct >= 0 ? '+' : ''}{simulatedDeltaPct.toFixed(2)}%)</span>
+                </span>
+              )}
             </h2>
           </div>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
             Evolução temporal contínua da cotação do Diesel S-10 contra o limiar contratual de{' '}
-            <strong className="text-red-600 dark:text-red-400 font-mono font-bold">8,00%</strong>.
+            <strong className="text-red-600 dark:text-red-400 font-mono font-bold">{effectiveThresholdPct.toFixed(2)}%</strong>.
             Clique em qualquer semana ou mês para simular aquele ponto na memória de cálculo.
           </p>
         </div>
@@ -528,16 +677,36 @@ export function AnpChart({ data, onSelectRecord, selectedRecordId }: AnpChartPro
             Filtro de Período:
           </span>
 
-          {/* All Periods Button */}
+          {/* Contract Phase Button - Padrão Primário: Acompanha a vigência definida nos parâmetros */}
+          {contractConfig && (contractConfig.startDate || contractConfig.endDate) && (
+            <button
+              onClick={() => setFilterPeriod('contract')}
+              className={`px-3 py-1 rounded-md text-[11px] font-semibold transition-all cursor-pointer border flex items-center gap-1.5 ${
+                filterPeriod === 'contract'
+                  ? 'bg-emerald-600 text-white font-bold shadow-xs border-emerald-500 ring-2 ring-emerald-500/30'
+                  : 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30 hover:bg-emerald-500/20'
+              }`}
+              title="Filtrar exclusivamente pelo período pactuado deste contrato"
+            >
+              <span className={`w-2 h-2 rounded-full ${filterPeriod === 'contract' ? 'bg-white animate-pulse' : 'bg-emerald-500'}`}></span>
+              <span>
+                Vigência {contractConfig.phaseName ? `(${contractConfig.phaseName})` : ''}: {formatDateBR(contractConfig.startDate)} a {contractConfig.endDate ? formatDateBR(contractConfig.endDate) : 'Vigente'}
+              </span>
+            </button>
+          )}
+
+          {/* All Periods Button - Consulta opcional do histórico completo */}
           <button
             onClick={() => setFilterPeriod('all')}
-            className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-all cursor-pointer ${
+            className={`px-3 py-1 rounded-md text-[11px] font-semibold transition-all cursor-pointer border flex items-center gap-1.5 ${
               filterPeriod === 'all'
-                ? 'bg-emerald-600 text-white font-bold shadow-xs'
-                : 'bg-slate-100 dark:bg-[#1c2432] text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-[#283548]'
+                ? 'bg-emerald-600 text-white font-bold shadow-xs border-emerald-500 ring-2 ring-emerald-500/30'
+                : 'bg-slate-100 dark:bg-[#1c2432] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-[#283548] hover:bg-slate-200 dark:hover:bg-[#283548]'
             }`}
+            title="Exibir todos os meses e semanas oficiais (ignora a data de início da vigência)"
           >
-            Todos {yearRangeLabel ? `(${yearRangeLabel})` : ''}
+            <span className={`w-2 h-2 rounded-full ${filterPeriod === 'all' ? 'bg-white animate-pulse' : 'bg-slate-400'}`}></span>
+            <span>Todos os Meses {yearRangeLabel ? `(${yearRangeLabel})` : ''}</span>
           </button>
 
           {/* Dynamic Year Buttons */}
@@ -577,7 +746,7 @@ export function AnpChart({ data, onSelectRecord, selectedRecordId }: AnpChartPro
             }`}
           >
             <Flame className="w-3 h-3" />
-            <span>Gatilhos Disparados (≥ 8%)</span>
+            <span>Gatilhos Disparados (≥ {effectiveThresholdLabel}%)</span>
           </button>
 
           {/* Within Threshold Filter */}
@@ -590,7 +759,7 @@ export function AnpChart({ data, onSelectRecord, selectedRecordId }: AnpChartPro
             }`}
           >
             <CheckCircle2 className="w-3 h-3" />
-            <span>Dentro do Limiar (&lt; 8%)</span>
+            <span>Dentro do Limiar (&lt; {effectiveThresholdLabel}%)</span>
           </button>
         </div>
 
@@ -610,7 +779,9 @@ export function AnpChart({ data, onSelectRecord, selectedRecordId }: AnpChartPro
             {stats.totalCount} {granularity === 'weekly' ? 'semanas' : 'meses'}
           </span>
           <span className="text-[11px] text-slate-500 block truncate">
-            Série histórica Três Lagoas / MS
+            {anpScope === 'MS'
+              ? 'Série histórica Mato Grosso do Sul (Estado)'
+              : 'Série histórica Três Lagoas / MS'}
           </span>
         </div>
 
@@ -618,7 +789,9 @@ export function AnpChart({ data, onSelectRecord, selectedRecordId }: AnpChartPro
         <div className="p-3 rounded-lg bg-red-500/10 border border-red-500/30">
           <span className="text-[10px] font-mono uppercase text-red-600 dark:text-red-400 font-bold block flex items-center gap-1">
             <Flame className="w-3 h-3" />
-            {granularity === 'weekly' ? 'Semanas com Gatilho (≥ 8%)' : 'Meses com Gatilho (≥ 8%)'}
+            {granularity === 'weekly'
+              ? `Semanas com Gatilho (≥ ${effectiveThresholdLabel}%)`
+              : `Meses com Gatilho (≥ ${effectiveThresholdLabel}%)`}
           </span>
           <span className="text-lg font-mono-tabular font-extrabold text-red-600 dark:text-red-400">
             {stats.triggerCount} {granularity === 'weekly' ? 'semanas' : 'meses'}{' '}
@@ -635,7 +808,8 @@ export function AnpChart({ data, onSelectRecord, selectedRecordId }: AnpChartPro
             Pico de Variação (ΔD)
           </span>
           <span className="text-lg font-mono-tabular font-bold text-red-600 dark:text-red-400">
-            +{stats.peakDelta.toFixed(2)}%
+            {stats.peakDelta >= 0 ? '+' : ''}
+            {stats.peakDelta.toFixed(2)}%
           </span>
           <span className="text-[11px] text-slate-500 block truncate">
             {stats.peakRecord
@@ -672,7 +846,7 @@ export function AnpChart({ data, onSelectRecord, selectedRecordId }: AnpChartPro
             <div className="flex items-center gap-1.5 bg-red-500/10 border border-red-500/25 px-2.5 py-1 rounded-md">
               <span className="w-5 border-t-2 border-dashed border-red-500 inline-block"></span>
               <span className="font-mono font-bold text-red-600 dark:text-red-400 text-[11px]">
-                Linha Tracejada: Limiar Contratual (+8,00%)
+                Linha Tracejada: Limiar Contratual (+{effectiveThresholdPct.toFixed(2)}%)
               </span>
             </div>
 
@@ -680,7 +854,7 @@ export function AnpChart({ data, onSelectRecord, selectedRecordId }: AnpChartPro
             <div className="flex items-center gap-1.5">
               <span className="w-3 h-3 rounded-xs bg-red-500 inline-block shadow-xs"></span>
               <span className="text-slate-700 dark:text-slate-300 text-[11px] font-medium">
-                Gatilho Disparado (ΔD ≥ 8,00%)
+                Gatilho Disparado (ΔD ≥ {effectiveThresholdPct.toFixed(2)}%)
               </span>
             </div>
 
@@ -688,7 +862,7 @@ export function AnpChart({ data, onSelectRecord, selectedRecordId }: AnpChartPro
             <div className="flex items-center gap-1.5">
               <span className="w-3 h-3 rounded-xs bg-emerald-500 inline-block shadow-xs"></span>
               <span className="text-slate-700 dark:text-slate-300 text-[11px]">
-                Dentro do Limiar (&lt; 8,00%)
+                Dentro do Limiar (&lt; {effectiveThresholdPct.toFixed(2)}%)
               </span>
             </div>
 
@@ -714,7 +888,15 @@ export function AnpChart({ data, onSelectRecord, selectedRecordId }: AnpChartPro
             <div className="flex items-center gap-1.5">
               <span className="w-5 border-t-2 border-dashed border-slate-500 inline-block"></span>
               <span className="text-slate-500 dark:text-slate-400 text-[11px]">
-                Preço Base Contrato (P0)
+                Preço Base Contrato (P0: R$ {effectiveBaseP0.toFixed(2)}/L)
+              </span>
+            </div>
+
+            {/* Trigger Price Line */}
+            <div className="flex items-center gap-1.5 bg-red-500/10 border border-red-500/25 px-2.5 py-1 rounded-md">
+              <span className="w-5 border-t-2 border-dashed border-red-500 inline-block"></span>
+              <span className="font-mono font-bold text-red-600 dark:text-red-400 text-[11px]">
+                Preço de Gatilho (+{effectiveThresholdLabel}% = R$ {effectiveTriggerPrice.toFixed(2)}/L)
               </span>
             </div>
 
@@ -761,14 +943,24 @@ export function AnpChart({ data, onSelectRecord, selectedRecordId }: AnpChartPro
             </linearGradient>
           </defs>
 
-          {/* Trigger Zone Subtle Background Highlight (Above 8%) */}
+          {/* Trigger Zone Subtle Background Highlight (Above Contract Threshold) */}
           {viewMode === 'variation' && (
             <rect
               x={padding.left}
               y={padding.top}
               width={chartWidth}
               height={Math.max(0, triggerThresholdY - padding.top)}
-              fill="rgba(239, 68, 68, 0.04)"
+              fill="rgba(239, 68, 68, 0.05)"
+              className="pointer-events-none"
+            />
+          )}
+          {viewMode === 'price' && (
+            <rect
+              x={padding.left}
+              y={padding.top}
+              width={chartWidth}
+              height={Math.max(0, triggerPriceY - padding.top)}
+              fill="rgba(239, 68, 68, 0.05)"
               className="pointer-events-none"
             />
           )}
@@ -797,10 +989,10 @@ export function AnpChart({ data, onSelectRecord, selectedRecordId }: AnpChartPro
           {/* Y-AXIS GRID LINES & LABELS */}
           {viewMode === 'variation' ? (
             <>
-              {[0, 5, 8, 10, 15, 20, 25].map((val) => {
-                if (val > maxVarVal) return null;
+              {/* Standard Dynamic Y-Axis Grid Ticks */}
+              {varGridTicks.map((val) => {
                 const y = getVarY(val);
-                const isThreshold = val === 8;
+                const isZero = val === 0 && minVarVal < 0;
                 return (
                   <g key={`y-grid-${val}`}>
                     <line
@@ -808,11 +1000,13 @@ export function AnpChart({ data, onSelectRecord, selectedRecordId }: AnpChartPro
                       y1={y}
                       x2={svgWidth - padding.right}
                       y2={y}
-                      stroke={isThreshold ? '#ef4444' : 'currentColor'}
-                      strokeDasharray={isThreshold ? '6,4' : '2,4'}
-                      strokeWidth={isThreshold ? '2' : '1'}
+                      stroke="currentColor"
+                      strokeDasharray={isZero ? undefined : '2,4'}
+                      strokeWidth={isZero ? '1.5' : '1'}
                       className={
-                        isThreshold ? 'opacity-90' : 'text-slate-200 dark:text-slate-800'
+                        isZero
+                          ? 'text-slate-400 dark:text-slate-600'
+                          : 'text-slate-200 dark:text-slate-800'
                       }
                     />
                     <text
@@ -820,45 +1014,132 @@ export function AnpChart({ data, onSelectRecord, selectedRecordId }: AnpChartPro
                       y={y + 4}
                       textAnchor="end"
                       className={`text-[11px] font-mono-tabular ${
-                        isThreshold
-                          ? 'fill-red-500 font-bold'
+                        isZero
+                          ? 'fill-slate-600 dark:fill-slate-300 font-bold'
                           : 'fill-slate-400 dark:fill-slate-500'
                       }`}
                     >
                       {val}%
                     </text>
-
-                    {/* Threshold label flag at the right side */}
-                    {isThreshold && (
-                      <g transform={`translate(${svgWidth - padding.right + 6}, ${y + 3})`}>
-                        <rect
-                          x="0"
-                          y="-9"
-                          width="24"
-                          height="14"
-                          rx="3"
-                          fill="#ef4444"
-                          className="shadow-xs"
-                        />
-                        <text
-                          x="12"
-                          y="1"
-                          textAnchor="middle"
-                          className="text-[9px] fill-white font-bold font-mono"
-                        >
-                          8%
-                        </text>
-                      </g>
-                    )}
                   </g>
                 );
               })}
+
+              {/* Dedicated Dynamic Contract Trigger Threshold Line */}
+              <g key={`y-threshold-${effectiveThresholdPct}`}>
+                <line
+                  x1={padding.left}
+                  y1={triggerThresholdY}
+                  x2={svgWidth - padding.right}
+                  y2={triggerThresholdY}
+                  stroke="#ef4444"
+                  strokeDasharray="6,4"
+                  strokeWidth="2"
+                  className="opacity-95"
+                />
+                <text
+                  x={padding.left - 10}
+                  y={triggerThresholdY + 4}
+                  textAnchor="end"
+                  className="text-[11px] font-mono-tabular fill-red-500 font-bold"
+                >
+                  {effectiveThresholdLabel}%
+                </text>
+
+                {/* Inline Threshold Banner inside chart */}
+                <g transform={`translate(${padding.left + 8}, ${triggerThresholdY - 18})`}>
+                  <rect
+                    x="0"
+                    y="0"
+                    width={138 + effectiveThresholdLabel.length * 6}
+                    height="15"
+                    rx="3"
+                    fill="#ef4444"
+                    fillOpacity="0.14"
+                    stroke="#ef4444"
+                    strokeOpacity="0.45"
+                    strokeWidth="0.75"
+                  />
+                  <text
+                    x="6"
+                    y="10.5"
+                    className="text-[9px] fill-red-600 dark:fill-red-400 font-bold font-mono"
+                  >
+                    GATILHO CONTRATUAL: ≥ {effectiveThresholdLabel}%
+                  </text>
+                </g>
+
+                {/* Threshold label flag at the right side (anchored directly to the threshold line) */}
+                <g transform={`translate(${svgWidth - padding.right}, ${triggerThresholdY})`}>
+                  <polygon points="0,0 6,-4.5 6,4.5" fill="#ef4444" />
+                  <rect
+                    x="5"
+                    y="-8.5"
+                    width="64"
+                    height="17"
+                    rx="4"
+                    fill="#ef4444"
+                    className="shadow-xs"
+                  />
+                  <text
+                    x="37"
+                    y="0.5"
+                    textAnchor="middle"
+                    dominantBaseline="central"
+                    className="text-[9.5px] fill-white font-bold font-mono"
+                  >
+                    ≥ {effectiveThresholdLabel}%
+                  </text>
+                </g>
+              </g>
+
+              {/* Linha de Referência do Simulador Ativo */}
+              {currentSimulatorP1 !== undefined && (
+                <g key="sim-line-var" className="transition-all duration-150">
+                  <line
+                    x1={padding.left}
+                    y1={getVarY(simulatedDeltaPct)}
+                    x2={svgWidth - padding.right}
+                    y2={getVarY(simulatedDeltaPct)}
+                    stroke="#10b981"
+                    strokeDasharray="4,3"
+                    strokeWidth="2"
+                    className="opacity-90"
+                  />
+                  <g
+                    transform={`translate(${svgWidth - padding.right}, ${
+                      Math.abs(getVarY(simulatedDeltaPct) - triggerThresholdY) < 18
+                        ? getVarY(simulatedDeltaPct) - 18
+                        : getVarY(simulatedDeltaPct)
+                    })`}
+                  >
+                    <polygon points="0,0 6,-4.5 6,4.5" fill="#059669" />
+                    <rect
+                      x="5"
+                      y="-8.5"
+                      width="64"
+                      height="17"
+                      rx="4"
+                      fill="#059669"
+                      className="shadow-xs"
+                    />
+                    <text
+                      x="37"
+                      y="0.5"
+                      textAnchor="middle"
+                      dominantBaseline="central"
+                      className="text-[9.5px] fill-white font-bold font-mono"
+                    >
+                      {simulatedDeltaPct >= 0 ? '+' : ''}{simulatedDeltaPct.toFixed(1)}%
+                    </text>
+                  </g>
+                </g>
+              )}
             </>
           ) : (
             /* Price View Y-Axis Grid */
             <>
-              {[5.0, 5.5, 6.0, 6.5, 7.0, 7.5, 8.0].map((val) => {
-                if (val < minPriceVal || val > maxPriceVal) return null;
+              {priceGridTicks.map((val) => {
                 const y = getPriceY(val);
                 return (
                   <g key={`y-price-${val}`}>
@@ -883,6 +1164,62 @@ export function AnpChart({ data, onSelectRecord, selectedRecordId }: AnpChartPro
                   </g>
                 );
               })}
+
+              {/* Dedicated Dynamic Trigger Price Line */}
+              <g key={`y-price-threshold-${effectiveTriggerPrice.toFixed(4)}`}>
+                <line
+                  x1={padding.left}
+                  y1={triggerPriceY}
+                  x2={svgWidth - padding.right}
+                  y2={triggerPriceY}
+                  stroke="#ef4444"
+                  strokeDasharray="6,4"
+                  strokeWidth="2"
+                  className="opacity-95"
+                />
+                <g transform={`translate(${padding.left + 8}, ${triggerPriceY - 18})`}>
+                  <rect
+                    x="0"
+                    y="0"
+                    width={168 + effectiveThresholdLabel.length * 6}
+                    height="15"
+                    rx="3"
+                    fill="#ef4444"
+                    fillOpacity="0.14"
+                    stroke="#ef4444"
+                    strokeOpacity="0.45"
+                    strokeWidth="0.75"
+                  />
+                  <text
+                    x="6"
+                    y="10.5"
+                    className="text-[9px] fill-red-600 dark:fill-red-400 font-bold font-mono"
+                  >
+                    GATILHO (+{effectiveThresholdLabel}%): R$ {effectiveTriggerPrice.toFixed(2)}/L
+                  </text>
+                </g>
+                <g transform={`translate(${svgWidth - padding.right}, ${triggerPriceY})`}>
+                  <polygon points="0,0 6,-4.5 6,4.5" fill="#ef4444" />
+                  <rect
+                    x="5"
+                    y="-8.5"
+                    width="64"
+                    height="17"
+                    rx="4"
+                    fill="#ef4444"
+                    className="shadow-xs"
+                  />
+                  <text
+                    x="37"
+                    y="0.5"
+                    textAnchor="middle"
+                    dominantBaseline="central"
+                    className="text-[9.5px] fill-white font-bold font-mono"
+                  >
+                    R$ {effectiveTriggerPrice.toFixed(2)}
+                  </text>
+                </g>
+              </g>
             </>
           )}
 
@@ -911,9 +1248,10 @@ export function AnpChart({ data, onSelectRecord, selectedRecordId }: AnpChartPro
                     6,
                     Math.min(22, (chartWidth / activeDataCount) * 0.65)
                   );
-                  const barHeight = chartHeight - (getVarY(d.deltaPercent) - padding.top);
                   const y = getVarY(d.deltaPercent);
-                  const isSelected = selectedRecordId === d.id;
+                  const barTopY = Math.min(y, zeroVarY);
+                  const barHeight = Math.abs(zeroVarY - y);
+                  const isSelected = isRecordSelected(d.id);
                   const isHovered = hoveredRecord?.id === d.id;
                   const isPeak = i === peakIndex;
                   const isMin = i === minIndex;
@@ -950,7 +1288,7 @@ export function AnpChart({ data, onSelectRecord, selectedRecordId }: AnpChartPro
                       {/* Main Bar */}
                       <rect
                         x={x - barWidth / 2}
-                        y={y}
+                        y={barTopY}
                         width={barWidth}
                         height={Math.max(3, barHeight)}
                         rx="3"
@@ -997,7 +1335,7 @@ export function AnpChart({ data, onSelectRecord, selectedRecordId }: AnpChartPro
                                 textAnchor="middle"
                                 className="text-[9px] font-mono-tabular font-extrabold fill-white"
                               >
-                                +{d.deltaPercent.toFixed(1)}%
+                                {d.deltaPercent >= 0 ? '+' : ''}{d.deltaPercent.toFixed(1)}%
                               </text>
                             </g>
                           ) : (
@@ -1013,7 +1351,7 @@ export function AnpChart({ data, onSelectRecord, selectedRecordId }: AnpChartPro
                                   : 'fill-slate-600 dark:fill-slate-300'
                               }`}
                             >
-                              +{d.deltaPercent.toFixed(1)}%
+                              {d.deltaPercent >= 0 ? '+' : ''}{d.deltaPercent.toFixed(1)}%
                             </text>
                           )}
                         </g>
@@ -1030,8 +1368,9 @@ export function AnpChart({ data, onSelectRecord, selectedRecordId }: AnpChartPro
                     20,
                     Math.min(52, (chartWidth / activeDataCount) * 0.55)
                   );
-                  const barHeight = chartHeight - (getVarY(d.deltaPercent) - padding.top);
                   const y = getVarY(d.deltaPercent);
+                  const barTopY = Math.min(y, zeroVarY);
+                  const barHeight = Math.abs(zeroVarY - y);
                   const isHovered = hoveredMonthly?.id === d.id;
                   const isPeak = i === peakIndex;
 
@@ -1039,7 +1378,16 @@ export function AnpChart({ data, onSelectRecord, selectedRecordId }: AnpChartPro
                     <g
                       key={d.id}
                       className="cursor-pointer group"
-                      onClick={() => handleRecordClick(d.sampleRecord)}
+                      onClick={() => {
+                        const rep: AnpPriceRecord = {
+                          ...d.sampleRecord,
+                          dieselS10Price: d.dieselS10Price,
+                          deltaPercent: d.deltaPercent,
+                          period: d.fullLabel,
+                          notes: `Consolidado Mensal ${d.fullLabel} - R$ ${d.dieselS10Price.toFixed(2)}/L`,
+                        };
+                        handleRecordClick(rep);
+                      }}
                       onMouseEnter={() => {
                         setHoveredMonthly(d);
                         setHoveredRecord(d.sampleRecord);
@@ -1061,7 +1409,7 @@ export function AnpChart({ data, onSelectRecord, selectedRecordId }: AnpChartPro
                       {/* Bar */}
                       <rect
                         x={x - barWidth / 2}
-                        y={y}
+                        y={barTopY}
                         width={barWidth}
                         height={Math.max(4, barHeight)}
                         rx="4"
@@ -1088,7 +1436,7 @@ export function AnpChart({ data, onSelectRecord, selectedRecordId }: AnpChartPro
                       {/* Value Label (Full visibility in monthly mode!) */}
                       <text
                         x={x}
-                        y={y - 8}
+                        y={d.deltaPercent >= 0 ? y - 8 : y + 14}
                         textAnchor="middle"
                         className={`text-[10.5px] font-mono-tabular font-bold ${
                           isPeak
@@ -1098,7 +1446,7 @@ export function AnpChart({ data, onSelectRecord, selectedRecordId }: AnpChartPro
                             : 'fill-emerald-600 dark:fill-emerald-400'
                         }`}
                       >
-                        +{d.deltaPercent.toFixed(1)}%
+                        {d.deltaPercent >= 0 ? '+' : ''}{d.deltaPercent.toFixed(1)}%
                       </text>
                     </g>
                   );
@@ -1132,6 +1480,49 @@ export function AnpChart({ data, onSelectRecord, selectedRecordId }: AnpChartPro
                 className="opacity-90"
               />
 
+              {/* Linha de Referência do Preço Simulado P1 */}
+              {currentSimulatorP1 !== undefined && (
+                <g key="sim-line-price" className="transition-all duration-150">
+                  <line
+                    x1={padding.left}
+                    y1={getPriceY(currentSimulatorP1)}
+                    x2={svgWidth - padding.right}
+                    y2={getPriceY(currentSimulatorP1)}
+                    stroke="#10b981"
+                    strokeDasharray="4,3"
+                    strokeWidth="2.5"
+                    className="opacity-90"
+                  />
+                  <g
+                    transform={`translate(${svgWidth - padding.right}, ${
+                      Math.abs(getPriceY(currentSimulatorP1) - triggerPriceY) < 18
+                        ? getPriceY(currentSimulatorP1) - 18
+                        : getPriceY(currentSimulatorP1)
+                    })`}
+                  >
+                    <polygon points="0,0 6,-4.5 6,4.5" fill="#059669" />
+                    <rect
+                      x="5"
+                      y="-8.5"
+                      width="64"
+                      height="17"
+                      rx="4"
+                      fill="#059669"
+                      className="shadow-xs"
+                    />
+                    <text
+                      x="37"
+                      y="0.5"
+                      textAnchor="middle"
+                      dominantBaseline="central"
+                      className="text-[9.5px] fill-white font-bold font-mono"
+                    >
+                      R$ {currentSimulatorP1.toFixed(2)}
+                    </text>
+                  </g>
+                </g>
+              )}
+
               {/* Points for Price View */}
               {(granularity === 'weekly' ? chronologicalWeeklyData : chronologicalMonthlyData).map(
                 (d, i) => {
@@ -1143,7 +1534,7 @@ export function AnpChart({ data, onSelectRecord, selectedRecordId }: AnpChartPro
                       ? hoveredRecord?.id === d.id
                       : hoveredMonthly?.id === d.id;
                   const isSelected =
-                    granularity === 'weekly' && selectedRecordId === d.id;
+                    granularity === 'weekly' && isRecordSelected(d.id);
 
                   const repRecord =
                     granularity === 'weekly'
@@ -1353,7 +1744,7 @@ export function AnpChart({ data, onSelectRecord, selectedRecordId }: AnpChartPro
                   }`}
                 >
                   {(hoveredRecord?.triggerFired ?? hoveredMonthly?.triggerFired)
-                    ? 'GATILHO ≥ 8%'
+                    ? `GATILHO ≥ ${effectiveThresholdLabel}%`
                     : 'CONFORME'}
                 </span>
               </div>
@@ -1389,11 +1780,10 @@ export function AnpChart({ data, onSelectRecord, selectedRecordId }: AnpChartPro
                         : 'text-emerald-400'
                     }`}
                   >
-                    +
-                    {(
-                      hoveredRecord?.deltaPercent ?? hoveredMonthly?.deltaPercent ?? 0
-                    ).toFixed(2)}
-                    %
+                    {(() => {
+                      const val = hoveredRecord?.deltaPercent ?? hoveredMonthly?.deltaPercent ?? 0;
+                      return `${val >= 0 ? '+' : ''}${val.toFixed(2)}%`;
+                    })()}
                   </span>
                 </div>
                 <div>
@@ -1424,8 +1814,9 @@ export function AnpChart({ data, onSelectRecord, selectedRecordId }: AnpChartPro
           {(() => {
             const activeRec =
               hoveredRecord ||
-              data.find((d) => d.id === selectedRecordId) ||
-              chronologicalWeeklyData[0];
+              chronologicalWeeklyData.find((d) => isRecordSelected(d.id)) ||
+              enrichedData.find((d) => isRecordSelected(d.id)) ||
+              chronologicalWeeklyData[chronologicalWeeklyData.length - 1];
             if (!activeRec) return null;
 
             return (
@@ -1457,14 +1848,14 @@ export function AnpChart({ data, onSelectRecord, selectedRecordId }: AnpChartPro
                         }`}
                       >
                         {activeRec.triggerFired
-                          ? 'GATILHO CONTRATUAL DISPARADO (≥ 8%)'
-                          : 'DENTRO DA FAIXA DE TOLERÂNCIA'}
+                          ? `GATILHO CONTRATUAL DISPARADO (≥ ${effectiveThresholdLabel}%)`
+                          : `DENTRO DA FAIXA DE TOLERÂNCIA (< ${effectiveThresholdLabel}%)`}
                       </span>
                     </div>
                     <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 font-mono">
                       Diesel ANP: <strong>R$ {activeRec.dieselS10Price.toFixed(2)}/L</strong> (Mín:
                       R$ {activeRec.minPrice.toFixed(2)} | Máx: R$ {activeRec.maxPrice.toFixed(2)}) ·
-                      Base P0 Contratual: R$ {activeRec.contractBaseP0.toFixed(2)}/L
+                      Base P0 Contratual: R$ {effectiveBaseP0.toFixed(2)}/L
                     </div>
                   </div>
                 </div>
@@ -1479,7 +1870,7 @@ export function AnpChart({ data, onSelectRecord, selectedRecordId }: AnpChartPro
                           : 'text-emerald-600 dark:text-emerald-400'
                       }`}
                     >
-                      +{activeRec.deltaPercent.toFixed(2)}%
+                      {activeRec.deltaPercent >= 0 ? '+' : ''}{activeRec.deltaPercent.toFixed(2)}%
                     </span>
                   </div>
 
@@ -1507,7 +1898,7 @@ export function AnpChart({ data, onSelectRecord, selectedRecordId }: AnpChartPro
           </span>
         </div>
         <span className="font-mono text-emerald-600 dark:text-emerald-400">
-          Critério de Disparo: ΔD = ((P1 - P0) / P0) ≥ 8,00%
+          Critério de Disparo: ΔD = ((P1 - P0) / P0) ≥ {effectiveThresholdPct.toFixed(2)}%
         </span>
       </div>
     </div>

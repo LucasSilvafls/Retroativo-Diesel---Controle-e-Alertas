@@ -13,8 +13,11 @@ import {
   RotateCcw,
   Info,
   CalendarCheck2,
+  Clock,
+  Calendar,
 } from 'lucide-react';
-import { RetroactiveSimulation, ScenarioResult } from '@/lib/types';
+import { RetroactiveSimulation, ScenarioResult, ContractConfig } from '@/lib/types';
+import { formatDateBR } from '@/lib/anpUtils';
 
 interface RetroactiveCalculatorProps {
   scenario: ScenarioResult;
@@ -22,9 +25,12 @@ interface RetroactiveCalculatorProps {
   onUpdateEntries: (entries: RetroactiveSimulation[]) => void;
   triggerMonthsCount?: number;
   triggerMonthsLabel?: string;
+  allYearTriggersCount?: number;
   onSyncWithTriggers?: () => void;
+  onSyncAllYearTriggers?: () => void;
   onClearKm?: () => void;
   contractClient?: string;
+  contractConfig?: ContractConfig;
 }
 
 export function RetroactiveCalculator({
@@ -33,9 +39,12 @@ export function RetroactiveCalculator({
   onUpdateEntries,
   triggerMonthsCount = 0,
   triggerMonthsLabel = '',
+  allYearTriggersCount = 0,
   onSyncWithTriggers,
+  onSyncAllYearTriggers,
   onClearKm,
   contractClient = 'Eldorado Brasil',
+  contractConfig,
 }: RetroactiveCalculatorProps) {
   const [copied, setCopied] = useState(false);
   const [newMonth, setNewMonth] = useState('');
@@ -80,11 +89,15 @@ export function RetroactiveCalculator({
   };
 
   const handleCopySummary = () => {
-    const text = `MEMÓRIA DE APURAÇÃO DE RETROATIVO - CASAGRANDE & ${contractClient.toUpperCase()}
-Competências vinculadas: ${entries.length} meses (${entries.map((e) => e.periodMonth).join(', ')})
+    const phaseLabel = contractConfig?.phaseName ? ` [${contractConfig.phaseName}]` : '';
+    const vigenciaLabel = contractConfig
+      ? ` (Vigência: ${formatDateBR(contractConfig.startDate)} até ${contractConfig.endDate ? formatDateBR(contractConfig.endDate) : 'Vigente'})`
+      : '';
+    const text = `MEMÓRIA DE APURAÇÃO DE RETROATIVO - CASAGRANDE & ${contractClient.toUpperCase()}${phaseLabel}${vigenciaLabel}
+Competências apuradas: ${entries.length} meses (${entries.map((e) => e.periodMonth).join(', ')})
 Reajuste Tarifário: +${(scenario.deltaApproved * 100).toFixed(2)}% (Fator ${scenario.multiplier.toFixed(4)})
-• Prancha (+R$ ${scenario.diffPrancha.toFixed(2)}/km): ${totalKmPrancha.toLocaleString('pt-BR')} km rodados = R$ ${retroPrancha.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
-• Plataforma (+R$ ${scenario.diffPlataforma.toFixed(2)}/km): ${totalKmPlataforma.toLocaleString('pt-BR')} km rodados = R$ ${retroPlataforma.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+• Prancha (Tarifa Base R$ ${contractConfig?.tariffs.prancha.baseRate.toFixed(2) ?? '8.62'} -> +R$ ${scenario.diffPrancha.toFixed(2)}/km): ${totalKmPrancha.toLocaleString('pt-BR')} km rodados = R$ ${retroPrancha.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+• Plataforma (Tarifa Base R$ ${contractConfig?.tariffs.plataforma.baseRate.toFixed(2) ?? '6.10'} -> +R$ ${scenario.diffPlataforma.toFixed(2)}/km): ${totalKmPlataforma.toLocaleString('pt-BR')} km rodados = R$ ${retroPlataforma.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
 TOTAL DE FATURAMENTO COMPLEMENTAR / NOTA FISCAL: R$ ${totalRetro.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`;
 
     navigator.clipboard.writeText(text);
@@ -104,16 +117,22 @@ TOTAL DE FATURAMENTO COMPLEMENTAR / NOTA FISCAL: R$ ${totalRetro.toLocaleString(
               <Coins className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
               Apuração Automática de Faturamento Retroativo (Nota Complementar)
             </h2>
+            {contractConfig?.phaseName && (
+              <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 flex items-center gap-1">
+                <Clock className="w-3 h-3 text-emerald-500" />
+                {contractConfig.phaseName}
+              </span>
+            )}
             {triggerMonthsCount > 0 && (
               <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-red-500/10 text-red-600 dark:text-red-400 border border-red-500/30 flex items-center gap-1">
                 <Flame className="w-3 h-3 text-red-500" />
-                {triggerMonthsCount} meses com gatilho detectados
+                {triggerMonthsCount} meses com gatilho neste contrato
               </span>
             )}
           </div>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
             Cálculo instantâneo do valor financeiro retroativo devido pela {contractClient} com base
-            na quilometragem rodada e diferenciais unitários contratados.
+            na quilometragem rodada e diferenciais tarifários deste ciclo contratual.
           </p>
         </div>
 
@@ -123,10 +142,21 @@ TOTAL DE FATURAMENTO COMPLEMENTAR / NOTA FISCAL: R$ ${totalRetro.toLocaleString(
             <button
               onClick={onSyncWithTriggers}
               className="px-2.5 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 border border-emerald-500/40 text-emerald-700 dark:text-emerald-300 text-xs font-semibold flex items-center gap-1.5 transition-all shadow-xs cursor-pointer"
-              title="Sincronizar a lista de competências com todos os meses em que o sistema apurou gatilho"
+              title="Sincronizar a lista de competências com os meses de gatilho desta vigência"
             >
               <RefreshCw className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-              <span>Sincronizar Meses com Gatilho ({triggerMonthsCount})</span>
+              <span>Sincronizar Vigência ({triggerMonthsCount} {triggerMonthsCount === 1 ? 'mês' : 'meses'})</span>
+            </button>
+          )}
+
+          {onSyncAllYearTriggers && allYearTriggersCount > 0 && allYearTriggersCount !== triggerMonthsCount && (
+            <button
+              onClick={onSyncAllYearTriggers}
+              className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-1.5 transition-all shadow-xs cursor-pointer"
+              title="Puxar todos os meses com gatilho do ano de 2026 para a memória de cálculo"
+            >
+              <Flame className="w-3.5 h-3.5 text-amber-300" />
+              <span>Puxar Todos os Meses de 2026 ({allYearTriggersCount} meses)</span>
             </button>
           )}
 
@@ -165,7 +195,7 @@ TOTAL DE FATURAMENTO COMPLEMENTAR / NOTA FISCAL: R$ ${totalRetro.toLocaleString(
         <div className="flex items-center gap-2">
           <CalendarCheck2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
           <span>
-            <strong>Competências Vinculadas:</strong> A quantidade de competências ({entries.length} meses{triggerMonthsLabel ? `: ${triggerMonthsLabel}` : ''}) está vinculada aos meses em que a oscilação do diesel disparou os gatilhos no sistema. A quilometragem inicia zerada para você preencher os dados reais da operação.
+            <strong>Competências do Contrato {contractConfig?.phaseName ? `(${contractConfig.phaseName})` : ''}:</strong> A quantidade de competências ({entries.length} meses{triggerMonthsLabel ? `: ${triggerMonthsLabel}` : ''}) reflete exclusivamente o intervalo de vigência pactuado ({formatDateBR(contractConfig?.startDate) || 'Início'} a {contractConfig?.endDate ? formatDateBR(contractConfig.endDate) : 'Vigente'}), com tarifas de R$ {contractConfig?.tariffs.prancha.baseRate.toFixed(2) ?? '8.62'}/km (Prancha) e R$ {contractConfig?.tariffs.plataforma.baseRate.toFixed(2) ?? '6.10'}/km (Plataforma).
           </span>
         </div>
         {isAllZero && (

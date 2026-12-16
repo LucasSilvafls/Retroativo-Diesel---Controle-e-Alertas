@@ -49,9 +49,9 @@ export class CalcEngine {
     const impactoDieselRaw = variacaoBrutaRaw * pesoDiesel;
     const impactoDieselPuroPerc = roundTo(impactoDieselRaw, 4);
 
-    // 3. Variação Total Ponderada (%)
-    const variacaoTotalRaw = impactoDieselRaw + componentesAdicionais;
-    const variacaoTotalPonderadaPerc = roundTo(variacaoTotalRaw, 4);
+    // 3. Variação Total Ponderada (%) - Sem componentes adicionais
+    const variacaoTotalRaw = impactoDieselRaw;
+    const variacaoTotalPonderadaPerc = impactoDieselPuroPerc;
 
     // 4. Fator Multiplicador
     let fatorAtualizacao: number;
@@ -109,7 +109,7 @@ export class CalcEngine {
       variacao_diesel_bruta_perc: variacaoBrutaPerc,
       peso_diesel_perc: roundTo(pesoDiesel * 100, 2),
       impacto_diesel_puro_perc: impactoDieselPuroPerc,
-      componentes_adicionais_perc: roundTo(componentesAdicionais, 4),
+      componentes_adicionais_perc: 0.0,
       variacao_total_ponderada_perc: variacaoTotalPonderadaPerc,
       fator_atualizacao: fatorAtualizacao,
       fator_sobrescrito: fatorSobrescrito,
@@ -184,17 +184,6 @@ export class CalcEngine {
       }
     ];
 
-    if (resultado.componentes_adicionais_perc > 0) {
-      quadroComponentes.push({
-        componente: 'Adicionais Operacionais (Arla 32 / Lubrificantes)',
-        peso_contratual: 0.0,
-        periodo_apuracao: 'Contratual Acordado',
-        total_variacao: resultado.componentes_adicionais_perc / 100,
-        peso_fp: 1.0,
-        percentual_sobre_precos: resultado.componentes_adicionais_perc / 100
-      });
-    }
-
     return {
       titulo: `Memória de Cálculo - Atualização de Preços (${contratoInfo.cliente_nome || 'Eldorado Brasil'})`,
       documento_numero: `MC-${emissao.replace(/-/g, '').slice(0, 6)}-${contratoInfo.codigo_contrato || 'CAS-ELD'}`,
@@ -206,7 +195,7 @@ export class CalcEngine {
         objeto: contratoInfo.objeto || 'Transporte e Logística Florestal Rodoviária'
       },
       formula_parametrica: {
-        equacao_explicativa: 'Fator = 1 + (Var_Combustivel * Peso_Diesel) + Componentes_Auxiliares',
+        equacao_explicativa: 'Fator = 1 + (Var_Combustivel * Peso_Diesel)',
         peso_diesel: resultado.peso_diesel_perc / 100,
         p0_data_base: contratoInfo.data_base_p0 || '2025-06-30',
         p0_valor: resultado.preco_base_p0,
@@ -214,7 +203,7 @@ export class CalcEngine {
         p1_valor: resultado.preco_apurado_p1,
         variacao_bruta_diesel_perc: resultado.variacao_diesel_bruta_perc,
         impacto_ponderado_diesel_perc: resultado.impacto_diesel_puro_perc,
-        componentes_adicionais_perc: resultado.componentes_adicionais_perc,
+        componentes_adicionais_perc: 0.0,
         soma_variacao_ponderada_perc: resultado.variacao_total_ponderada_perc,
         fator_atualizacao_final: resultado.fator_atualizacao,
         fator_sobrescrito: resultado.fator_sobrescrito

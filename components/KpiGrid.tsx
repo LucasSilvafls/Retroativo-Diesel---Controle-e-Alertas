@@ -48,7 +48,7 @@ export function KpiGrid({ config, scenario }: KpiGridProps) {
                 : 'text-slate-700 dark:text-slate-300'
             }`}
           >
-            {scenario.isTrigger ? 'Disparo ≥ 8,0%' : 'Limiar < 8,0%'}
+            {scenario.isTrigger ? `Disparo ≥ ${(config.triggerThreshold * 100).toFixed(1)}%` : `Limiar < ${(config.triggerThreshold * 100).toFixed(1)}%`}
           </span>
         </div>
       </div>
@@ -97,8 +97,8 @@ export function KpiGrid({ config, scenario }: KpiGridProps) {
             {deltaApprovedPct.toFixed(2)}%
           </div>
           <div className="text-xs text-slate-500 dark:text-slate-400 mt-1 font-mono-tabular">
-            {deltaWeightedPct.toFixed(3)}% +{' '}
-            {(config.additionalComponents * 100).toFixed(2)}% (Custos Adicionais)
+            {deltaWeightedPct >= 0 ? '+' : ''}
+            {deltaWeightedPct.toFixed(4)}% (Impacto Ponderado)
           </div>
         </div>
         <div className="pt-3 border-t border-slate-100 dark:border-[#283548] flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">

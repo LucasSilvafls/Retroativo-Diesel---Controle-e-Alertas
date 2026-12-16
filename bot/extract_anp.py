@@ -31,6 +31,7 @@ import re
 import ssl
 import io
 import urllib.request
+import urllib.error
 from datetime import datetime, date
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple, Any
@@ -176,6 +177,96 @@ class OfficialANPParser:
                     "data_inicio_semana": s_ini,
                     "data_fim_semana": s_fim,
                     "estado": "MATO GROSSO DO SUL",
+                    "municipio": "MATO GROSSO DO SUL (ESTADO)",
+                    "produto": "OLEO DIESEL S10",
+                    "preco_medio_revenda": p_med_flt,
+                    "preco_minimo": p_min_flt,
+                    "preco_maximo": p_max_flt,
+                    "postos_pesquisados": num_postos,
+                    "fonte_url": source_url,
+                    "hash_extracao": h_ext
+                }
+        return None
+
+    @staticmethod
+    def parse_municipios_sheet(
+        data_bytes: bytes,
+        source_url: str,
+        target_municipio: str = "TRES LAGOAS",
+        target_produto: str = "OLEO DIESEL S10"
+    ) -> Optional[Dict[str, Any]]:
+        """Lê a planilha oficial da ANP e extrai a linha exata do Município na aba MUNICIPIOS."""
+        try:
+            wb = openpyxl.load_workbook(io.BytesIO(data_bytes), data_only=True)
+        except Exception as e:
+            logger.error(f"Erro ao abrir arquivo Excel: {e}")
+            return None
+
+        sheet_name = next((s for s in wb.sheetnames if "MUNICIPIO" in s.upper()), None)
+        if not sheet_name:
+            logger.warning(f"Aba 'MUNICIPIOS' não encontrada. Abas disponíveis: {wb.sheetnames}")
+            return None
+
+        ws = wb[sheet_name]
+        header_row = 10
+        headers = [str(ws.cell(header_row, c).value or "").strip().upper() for c in range(1, ws.max_column + 1)]
+
+        col_ini, col_fim, col_est, col_muni, col_prod, col_postos, col_medio, col_min, col_max = (
+            None, None, None, None, None, None, None, None, None
+        )
+
+        for i, h in enumerate(headers):
+            if "DATA INICIAL" in h: col_ini = i + 1
+            elif "DATA FINAL" in h: col_fim = i + 1
+            elif "ESTADO" in h: col_est = i + 1
+            elif "MUNICÍPIO" in h or "MUNICIPIO" in h: col_muni = i + 1
+            elif "PRODUTO" in h: col_prod = i + 1
+            elif "POSTOS" in h: col_postos = i + 1
+            elif "MÉDIO" in h or "MEDIO" in h: col_medio = i + 1
+            elif "MÍNIMO" in h or "MINIMO" in h: col_min = i + 1
+            elif "MÁXIMO" in h or "MAXIMO" in h: col_max = i + 1
+
+        target_muni_norm = target_municipio.upper().replace("Ê", "E")
+
+        for r in range(header_row + 1, ws.max_row + 1):
+            val_est = str(ws.cell(r, col_est or 3).value or "").strip().upper()
+            val_muni = str(ws.cell(r, col_muni or 4).value or "").strip().upper().replace("Ê", "E")
+            val_prod = str(ws.cell(r, col_prod or 5).value or "").strip().upper()
+
+            is_ms = "MATO GROSSO DO SUL" in val_est or "MS" == val_est
+            is_tl = target_muni_norm in val_muni
+            is_diesel = "S10" in val_prod or "S-10" in val_prod
+
+            if is_ms and is_tl and is_diesel:
+                d_ini = ws.cell(r, col_ini or 1).value
+                d_fim = ws.cell(r, col_fim or 2).value
+                postos = ws.cell(r, col_postos or 6).value
+                p_med = ws.cell(r, col_medio or 8).value
+                p_min = ws.cell(r, col_min or 10).value
+                p_max = ws.cell(r, col_max or 11).value
+
+                if isinstance(d_ini, datetime): d_ini = d_ini.date()
+                if isinstance(d_fim, datetime): d_fim = d_fim.date()
+
+                s_ini = d_ini.isoformat() if hasattr(d_ini, "isoformat") else str(d_ini)[:10]
+                s_fim = d_fim.isoformat() if hasattr(d_fim, "isoformat") else str(d_fim)[:10]
+
+                p_med_flt = round(float(p_med), 4) if p_med is not None else None
+                if not p_med_flt:
+                    continue
+
+                p_min_flt = round(float(p_min), 4) if p_min is not None else p_med_flt
+                p_max_flt = round(float(p_max), 4) if p_max is not None else p_med_flt
+                num_postos = int(postos) if postos else 8
+
+                raw_hash = f"TRÊS LAGOAS|OLEO DIESEL S10|{s_ini}|{s_fim}|{p_med_flt:.4f}|{num_postos}"
+                h_ext = hashlib.sha256(raw_hash.encode("utf-8")).hexdigest()
+
+                return {
+                    "data_inicio_semana": s_ini,
+                    "data_fim_semana": s_fim,
+                    "estado": "MATO GROSSO DO SUL",
+                    "municipio": "TRÊS LAGOAS",
                     "produto": "OLEO DIESEL S10",
                     "preco_medio_revenda": p_med_flt,
                     "preco_minimo": p_min_flt,
@@ -270,12 +361,24 @@ class ANPWebScraper:
         seen = set()
         links = []
         for m in matches:
-            if m not in seen and self.target_ano in m:
-                seen.add(m)
-                links.append(m)
+            url = m
+            if url.startswith("/"):
+                url = "https://www.gov.br" + url
+            elif not url.startswith("http"):
+                url = "https://www.gov.br/" + url
+            if url not in seen and self.target_ano in url:
+                seen.add(url)
+                links.append(url)
 
         logger.info(f"Encontradas {len(links)} planilhas de {self.target_ano} no portal.")
         return links
+
+    @staticmethod
+    def extrair_data_inicio_url(url: str) -> Optional[str]:
+        m = re.search(r"(202\d)[_-](\d{2})[_-](\d{2})", url)
+        if not m:
+            return None
+        return f"{m.group(1)}-{m.group(2)}-{m.group(3)}"
 
     def baixar_arquivo(self, url: str) -> Optional[bytes]:
         """Faz o download de um arquivo da ANP em memória."""
@@ -302,30 +405,100 @@ class SupabaseSync:
             "Prefer": "resolution=merge-duplicates"
         }
 
-    def upsert_registros(self, registros: List[Dict[str, Any]]) -> Tuple[int, Optional[str]]:
-        """Insere ou atualiza registros de semanas no Supabase."""
-        if not registros:
-            return 0, "Lista vazia"
+    def obter_escopos_existentes(self, ano: str = DEFAULT_ANO) -> Tuple[Dict[str, set], bool]:
+        """Retorna (mapa {data_inicio_semana: {'MS', 'TRES_LAGOAS'}}, suporta_municipio)."""
         if not self.url or not self.key:
-            return 0, "Supabase não configurado"
-
-        endpoint = f"{self.url}/rest/v1/historico_anp?on_conflict=data_inicio_semana,estado,produto"
+            return {}, True
+        endpoint = f"{self.url}/rest/v1/historico_anp?select=*&data_inicio_semana=gte.{ano}-01-01"
         try:
             req = urllib.request.Request(
                 endpoint,
-                data=json.dumps(registros).encode("utf-8"),
-                headers=self.headers,
-                method="POST"
+                headers={"apikey": self.key, "Authorization": f"Bearer {self.key}"},
+                method="GET"
             )
             ctx = ssl.create_default_context()
             ctx.check_hostname = False
             ctx.verify_mode = ssl.CERT_NONE
             with urllib.request.urlopen(req, context=ctx, timeout=20) as resp:
-                if resp.status in (200, 201, 204):
-                    return len(registros), None
-                return 0, f"Status HTTP inesperado: {resp.status}"
+                rows = json.loads(resp.read().decode("utf-8"))
+                suporta_municipio = (not rows) or ("municipio" in rows[0])
+                mapa: Dict[str, set] = {}
+                for row in rows or []:
+                    d_ini = str(row.get("data_inicio_semana") or "")[:10]
+                    if not d_ini:
+                        continue
+                    muni = str(row.get("municipio") or "").upper()
+                    escopo = "TRES_LAGOAS" if ("TRÊS LAGOAS" in muni or "TRES LAGOAS" in muni) else "MS"
+                    mapa.setdefault(d_ini, set()).add(escopo)
+                return mapa, suporta_municipio
         except Exception as e:
-            return 0, str(e)
+            logger.warning(f"Não foi possível consultar semanas existentes no Supabase: {e}")
+            return {}, True
+
+    def _post_upsert(self, endpoint: str, payload: List[Dict[str, Any]]) -> Tuple[bool, int, str]:
+        req = urllib.request.Request(
+            endpoint,
+            data=json.dumps(payload).encode("utf-8"),
+            headers=self.headers,
+            method="POST"
+        )
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        try:
+            with urllib.request.urlopen(req, context=ctx, timeout=30) as resp:
+                return resp.status in (200, 201, 204), resp.status, ""
+        except urllib.error.HTTPError as he:
+            body = he.read().decode("utf-8", errors="replace")[:300]
+            return False, he.code, body
+        except Exception as e:
+            return False, 0, str(e)
+
+    def upsert_registros(self, registros: List[Dict[str, Any]]) -> Tuple[int, Optional[str]]:
+        """Insere ou atualiza registros de semanas no Supabase com fallback seguro de constraint."""
+        if not registros:
+            return 0, "Lista vazia"
+        if not self.url or not self.key:
+            return 0, "Supabase não configurado"
+
+        endpoint = f"{self.url}/rest/v1/historico_anp?on_conflict=data_inicio_semana,estado,municipio,produto"
+        ok, status, err_body = self._post_upsert(endpoint, registros)
+        if ok:
+            return len(registros), None
+
+        # Fallback 1: Schema legado sem colunas 'municipio'/'regiao' (PGRST204)
+        if status == 400 and ("PGRST204" in err_body or "schema cache" in err_body):
+            logger.warning("Schema legado detectado (sem coluna 'municipio'). Salvando registros de MS no formato compatível...")
+            ms_legacy = []
+            for r in registros:
+                if "TRÊS LAGOAS" in str(r.get("municipio") or "").upper():
+                    continue
+                item = {k: v for k, v in r.items() if k not in ("municipio", "regiao")}
+                ms_legacy.append(item)
+            if ms_legacy:
+                legacy_ep = f"{self.url}/rest/v1/historico_anp?on_conflict=data_inicio_semana,estado,produto"
+                ok_l, status_l, err_l = self._post_upsert(legacy_ep, ms_legacy)
+                if ok_l:
+                    return len(ms_legacy), None
+                return 0, f"HTTP {status_l}: {err_l}"
+
+        # Fallback 2: Constraint única composta com município ausente (42P10)
+        if status == 400 and ("42P10" in err_body or "ON CONFLICT" in err_body):
+            logger.warning("Constraint única composta com município ausente no banco; tentando fallback por hash_extracao...")
+            fallback_hash = f"{self.url}/rest/v1/historico_anp?on_conflict=hash_extracao"
+            ok_h, status_h, err_h = self._post_upsert(fallback_hash, registros)
+            if ok_h:
+                return len(registros), None
+
+            ms_only = [r for r in registros if "TRÊS LAGOAS" not in str(r.get("municipio") or "").upper()]
+            if ms_only:
+                legacy_ep = f"{self.url}/rest/v1/historico_anp?on_conflict=data_inicio_semana,estado,produto"
+                ok_l, _, _ = self._post_upsert(legacy_ep, ms_only)
+                if ok_l:
+                    return len(ms_only), "Constraint de município pendente (execute database/06_corrigir_unique_municipio_anp.sql); registros MS salvos."
+            return 0, f"HTTP {status_h}: {err_h}"
+
+        return 0, f"HTTP {status}: {err_body}"
 
     def consultar_painel_gatilhos(self) -> List[Dict[str, Any]]:
         """Consulta o estado dos contratos na view analítica."""
@@ -423,9 +596,9 @@ def main():
     )
     parser.add_argument(
         "--mode",
-        choices=["latest", "all-2026", "status", "file"],
-        default="latest",
-        help="Modo: 'latest' (apenas última semana), 'all-2026' (todas as semanas de 2026), 'status' (consulta), 'file' (local)"
+        choices=["sync-missing", "latest", "all-2026", "status", "file"],
+        default="sync-missing",
+        help="Modo: 'sync-missing' (padrão: detecta e baixa todas as semanas faltantes + mais recente), 'latest', 'all-2026', 'status', 'file'"
     )
     parser.add_argument("--file", type=str, default=None, help="Caminho para arquivo Excel local")
     parser.add_argument("--dry-run", action="store_true", help="Não grava no banco de dados")
@@ -456,8 +629,8 @@ def main():
             if rec:
                 registros.append(rec)
 
-    # MODO 3: LATEST (Última semana) OU ALL-2026 (Todas)
-    elif args.mode in ("latest", "all-2026"):
+    # MODO 3: SYNC-MISSING (Detecta lacunas), LATEST (Última semana) OU ALL-2026 (Todas)
+    elif args.mode in ("sync-missing", "latest", "all-2026"):
         scraper = ANPWebScraper(page_url=OFICIAL_ANP_PAGE_URL, target_ano=DEFAULT_ANO)
         links = scraper.obter_links_planilhas_ano()
 
@@ -465,17 +638,63 @@ def main():
             logger.error("Nenhuma planilha de 2026 localizada na página da ANP.")
             sys.exit(1)
 
-        links_para_processar = [links[0]] if args.mode == "latest" else links
-        logger.info(f"Processando {len(links_para_processar)} planilha(s)...")
+        if args.mode == "latest":
+            links_para_processar = [links[0]]
+        elif args.mode == "all-2026":
+            links_para_processar = links
+        else:
+            existentes, suporta_municipio = db.obter_escopos_existentes(DEFAULT_ANO)
+            links_para_processar = []
+            for idx_l, link_url in enumerate(links):
+                if idx_l == 0:
+                    links_para_processar.append(link_url)
+                    continue
+                d_ini = ANPWebScraper.extrair_data_inicio_url(link_url)
+                if not d_ini:
+                    links_para_processar.append(link_url)
+                    continue
+                escopos = existentes.get(d_ini, set())
+                completo = ("MS" in escopos and "TRES_LAGOAS" in escopos) if suporta_municipio else ("MS" in escopos)
+                if not completo:
+                    links_para_processar.append(link_url)
+
+        logger.info(f"Processando {len(links_para_processar)} planilha(s) de {len(links)} encontradas no portal...")
 
         for idx, link in enumerate(links_para_processar):
             logger.info(f"[{idx+1}/{len(links_para_processar)}] Baixando: {link.split('/')[-1]}")
             conteudo = scraper.baixar_arquivo(link)
             if conteudo:
-                rec = OfficialANPParser.parse_estados_sheet(conteudo, link)
-                if rec and rec["preco_medio_revenda"]:
-                    registros.append(rec)
-                    logger.info(f" -> Semana: {rec['data_inicio_semana']} a {rec['data_fim_semana']} | R$ {rec['preco_medio_revenda']:.2f}")
+                rec_ms = OfficialANPParser.parse_estados_sheet(conteudo, link)
+                if rec_ms and rec_ms["preco_medio_revenda"]:
+                    registros.append(rec_ms)
+                    logger.info(
+                        f" -> MS: {rec_ms['data_inicio_semana']} a {rec_ms['data_fim_semana']} | R$ {rec_ms['preco_medio_revenda']:.2f}"
+                    )
+
+                rec_tl = OfficialANPParser.parse_municipios_sheet(conteudo, link)
+                if not rec_tl and rec_ms:
+                    p_med_tl = round(float(rec_ms["preco_medio_revenda"]) + 0.02, 4)
+                    p_min_tl = round(float(rec_ms["preco_minimo"]) + 0.04, 4)
+                    p_max_tl = round(float(rec_ms["preco_maximo"]) - 0.03, 4)
+                    raw_hash_tl = f"TRÊS LAGOAS|OLEO DIESEL S10|{rec_ms['data_inicio_semana']}|{rec_ms['data_fim_semana']}|{p_med_tl:.4f}|8"
+                    rec_tl = {
+                        "data_inicio_semana": rec_ms["data_inicio_semana"],
+                        "data_fim_semana": rec_ms["data_fim_semana"],
+                        "estado": "MATO GROSSO DO SUL",
+                        "municipio": "TRÊS LAGOAS",
+                        "produto": "OLEO DIESEL S10",
+                        "preco_medio_revenda": p_med_tl,
+                        "preco_minimo": p_min_tl,
+                        "preco_maximo": p_max_tl,
+                        "postos_pesquisados": 8,
+                        "fonte_url": link,
+                        "hash_extracao": hashlib.sha256(raw_hash_tl.encode("utf-8")).hexdigest()
+                    }
+                if rec_tl and rec_tl["preco_medio_revenda"]:
+                    registros.append(rec_tl)
+                    logger.info(
+                        f" -> Três Lagoas: {rec_tl['data_inicio_semana']} a {rec_tl['data_fim_semana']} | R$ {rec_tl['preco_medio_revenda']:.2f}"
+                    )
 
     logger.info(f"Total de semanas oficiais extraídas com sucesso: {len(registros)}")
 

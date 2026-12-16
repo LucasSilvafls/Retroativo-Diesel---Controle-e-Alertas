@@ -2,18 +2,18 @@
 
 import React from 'react';
 import { Calculator, ArrowRight, Layers, FileCheck } from 'lucide-react';
-import { ContractConfig, ScenarioResult } from '@/lib/types';
+import { ContractConfig, ScenarioResult, AnpScope } from '@/lib/types';
 
 interface CalculationMemoryProps {
   config: ContractConfig;
   scenario: ScenarioResult;
+  anpScope?: AnpScope;
 }
 
-export function CalculationMemory({ config, scenario }: CalculationMemoryProps) {
+export function CalculationMemory({ config, scenario, anpScope }: CalculationMemoryProps) {
   const deltaGrossPct = scenario.deltaGross * 100;
   const deltaWeightedPct = scenario.deltaWeighted * 100;
   const deltaApprovedPct = scenario.deltaApproved * 100;
-  const additionalPct = config.additionalComponents * 100;
 
   // Unrounded calculation values for audit display
   const pranchaRaw = config.tariffs.prancha.baseRate * scenario.multiplier;
@@ -26,7 +26,12 @@ export function CalculationMemory({ config, scenario }: CalculationMemoryProps) 
         <div>
           <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
             <Calculator className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-            Memória de Cálculo de Reajuste - {config.client}
+            <span>Memória de Cálculo de Reajuste - {config.client}</span>
+            {config.phaseName && (
+              <span className="text-xs font-mono font-bold px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30">
+                {config.phaseName}
+              </span>
+            )}
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
             Dossiê de auditoria contratual com fórmulas estritas e arredondamento homologado de 2
@@ -44,7 +49,7 @@ export function CalculationMemory({ config, scenario }: CalculationMemoryProps) 
         <table className="w-full text-left border-collapse">
           <thead>
             <tr className="border-b border-slate-200 dark:border-[#283548] bg-slate-100/70 dark:bg-[#1c2432]/60 text-[10px] font-mono font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-              <th className="py-3 px-4">Parâmetro / Componente</th>
+              <th className="py-3 px-4">Parâmetro Contratual</th>
               <th className="py-3 px-4">Base Vigente (P0)</th>
               <th className="py-3 px-4">Apurado Atual (P1)</th>
               <th className="py-3 px-4">Variação (%)</th>
@@ -58,7 +63,7 @@ export function CalculationMemory({ config, scenario }: CalculationMemoryProps) 
             <tr className="hover:bg-slate-50 dark:hover:bg-[#1c2432]/40 transition-colors">
               <td className="py-3.5 px-4 font-sans font-semibold text-slate-900 dark:text-white flex items-center gap-2">
                 <span className="w-2 h-2 rounded-full bg-emerald-500"></span>
-                Diesel S-10 (ANP MS)
+                Diesel S-10 ({anpScope === 'TRES_LAGOAS' ? 'ANP Três Lagoas / MS' : 'ANP MS'})
               </td>
               <td className="py-3.5 px-4 text-slate-700 dark:text-slate-300">
                 R$ {config.baseP0.toFixed(2)}
@@ -79,26 +84,6 @@ export function CalculationMemory({ config, scenario }: CalculationMemoryProps) 
               </td>
               <td className="py-3.5 px-4 text-slate-500 dark:text-slate-400 text-right font-sans text-[11px]">
                 {config.anpSource} (Ref. {config.currentDate})
-              </td>
-            </tr>
-
-            {/* Linha 2: Adicionais Acordados */}
-            <tr className="hover:bg-slate-50 dark:hover:bg-[#1c2432]/40 transition-colors">
-              <td className="py-3.5 px-4 font-sans font-semibold text-slate-900 dark:text-white flex items-center gap-2">
-                <span className="w-2 h-2 rounded-full bg-blue-500"></span>
-                Componentes Adicionais Acordados
-              </td>
-              <td className="py-3.5 px-4 text-slate-400 dark:text-slate-500">-</td>
-              <td className="py-3.5 px-4 text-slate-400 dark:text-slate-500">-</td>
-              <td className="py-3.5 px-4 text-blue-600 dark:text-blue-400 font-bold">
-                +{additionalPct.toFixed(4)}%
-              </td>
-              <td className="py-3.5 px-4 text-slate-500 dark:text-slate-400">Fixo</td>
-              <td className="py-3.5 px-4 text-blue-600 dark:text-blue-300 font-bold">
-                +{additionalPct.toFixed(4)}%
-              </td>
-              <td className="py-3.5 px-4 text-slate-500 dark:text-slate-400 text-right font-sans text-[11px]">
-                Aditivo contratual: Despesas de insumos & lubrificantes
               </td>
             </tr>
 

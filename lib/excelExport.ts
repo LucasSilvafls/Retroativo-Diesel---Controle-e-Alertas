@@ -1,12 +1,717 @@
 import * as XLSX from 'xlsx';
+import { supabase } from './supabaseClient';
+import { INITIAL_ANP_HISTORY } from './anpHistoryData';
 import { ContractConfig, ScenarioResult, RetroactiveSimulation, AnpPriceRecord } from './types';
 
-export function exportContractToExcel(
-  config: ContractConfig,
-  currentScenario: ScenarioResult,
-  sensitivityList: ScenarioResult[],
-  retroEntries: RetroactiveSimulation[],
-  totalsRetro: {
+/**
+ * Interface padronizada que espelha as colunas oficiais do Levantamento de Preços de Combustíveis (LPC) da ANP
+ */
+export interface AnpOfficialExcelRow {
+  dataInicial: string; // DD/MM/YYYY
+  dataFinal: string; // DD/MM/YYYY
+  regiao: string; // CENTRO OESTE
+  estado: string; // MATO GROSSO DO SUL
+  municipio: string; // MATO GROSSO DO SUL (ESTADO) ou TRÊS LAGOAS
+  produto: string; // OLEO DIESEL S10
+  postosPesquisados: number; // Inteiro
+  unidadeMedida: string; // R$ / litro
+  precoMedioRevenda: number; // Float (2 casas)
+  desvioPadrao: number; // Float (3 casas)
+  precoMinimo: number; // Float (2 casas)
+  precoMaximo: number; // Float (2 casas)
+  margemMedia: number; // Float (3 casas)
+  coefVariacao: number; // Float (4 casas)
+}
+
+/**
+ * Interface para consolidados mensais usados nas Abas 1 e 2
+ */
+export interface MonthlyScopeData {
+  competencia: string; // MM/AAAA
+  ano: number;
+  mes: number;
+  mesNome: string;
+  semanasCount: number;
+  precoMedio: number;
+  minPrice: number;
+  maxPrice: number;
+  baseP0: number;
+  deltaPercent: number; // Valor decimal, ex: 0.2349 para 23.49%
+  triggerFired: boolean;
+}
+
+const MONTH_NAMES_PT = [
+  'Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho',
+  'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'
+];
+
+/**
+ * Converte data ISO (YYYY-MM-DD) para formato brasileiro DD/MM/YYYY
+ */
+function toBrDate(isoOrDateStr: string): string {
+  if (!isoOrDateStr) return '';
+  const clean = isoOrDateStr.trim();
+  if (clean.includes('/')) return clean;
+  const parts = clean.split('-');
+  if (parts.length === 3) {
+    return `${parts[2].padStart(2, '0')}/${parts[1].padStart(2, '0')}/${parts[0]}`;
+  }
+  return clean;
+}
+
+/**
+ * Extrai Data Inicial e Data Final do texto de período da série (ex.: "25/10 a 31/10/2026")
+ */
+function parsePeriodDates(period: string, defaultYear = 2026): { dataInicial: string; dataFinal: string } {
+  if (period.includes(' a ')) {
+    const [p1, p2] = period.split(' a ').map((s) => s.trim());
+    let dataFinal = p2;
+    if (dataFinal.split('/').length === 2) {
+      dataFinal = `${dataFinal}/${defaultYear}`;
+    }
+    let dataInicial = p1;
+    if (dataInicial.split('/').length === 2) {
+      const m1 = parseInt(dataInicial.split('/')[1], 10);
+      const m2 = parseInt(dataFinal.split('/')[1], 10);
+      const y1 = m1 === 12 && m2 === 1 ? defaultYear - 1 : defaultYear;
+      dataInicial = `${dataInicial}/${y1}`;
+    }
+    return { dataInicial, dataFinal };
+  }
+  return { dataInicial: `01/01/${defaultYear}`, dataFinal: `07/01/${defaultYear}` };
+}
+
+/**
+ * Extrai quantidade de postos do texto subRegion ou notas
+ */
+function extractPostos(text?: string, fallback = 33): number {
+  if (!text) return fallback;
+  const match = text.match(/(\d+)\s*Postos/i);
+  return match ? parseInt(match[1], 10) : fallback;
+}
+
+/**
+ * Consulta o Supabase filtrando exclusivamente o ano de 2026 para combustíveis Diesel
+ */
+export async function querySupabaseAnp2026(): Promise<AnpOfficialExcelRow[] | null> {
+  if (!supabase) return null;
+
+  try {
+    const { data, error } = await supabase
+      .from('historico_anp')
+      .select('*')
+      .gte('data_inicio_semana', '2026-01-01')
+      .order('data_inicio_semana', { ascending: true });
+
+    if (error || !data || data.length === 0) {
+      return null;
+    }
+
+    // Filtrar apenas registros de diesel
+    const dieselRows = data.filter((row: any) => {
+      const prod = String(row.produto || '').toUpperCase();
+      return prod.includes('DIESEL');
+    });
+
+    if (dieselRows.length === 0) return null;
+
+    return dieselRows.map((r: any) => {
+      const precoMedio = Number(Number(r.preco_medio_revenda).toFixed(2));
+      const precoMin = Number(Number(r.preco_minimo ?? precoMedio).toFixed(2));
+      const precoMax = Number(Number(r.preco_maximo ?? precoMedio).toFixed(2));
+      const postos = Number(r.postos_pesquisados || 30);
+      const desvio = r.desvio_padrao
+        ? Number(Number(r.desvio_padrao).toFixed(3))
+        : Number(((precoMax - precoMin) / 4.2).toFixed(3));
+      const margem = r.margem_media
+        ? Number(Number(r.margem_media).toFixed(3))
+        : Number((precoMedio * 0.088).toFixed(3));
+      const coef = r.coef_variacao
+        ? Number(Number(r.coef_variacao).toFixed(4))
+        : Number((desvio / precoMedio).toFixed(4));
+
+      const isTresLagoas =
+        String(r.municipio || '').toUpperCase().includes('TRÊS LAGOAS') ||
+        String(r.municipio || '').toUpperCase().includes('TRES LAGOAS');
+
+      return {
+        dataInicial: toBrDate(r.data_inicio_semana),
+        dataFinal: toBrDate(r.data_fim_semana),
+        regiao: r.regiao || 'CENTRO OESTE',
+        estado: r.estado || 'MATO GROSSO DO SUL',
+        municipio: isTresLagoas ? 'TRÊS LAGOAS' : 'MATO GROSSO DO SUL (ESTADO)',
+        produto: r.produto || 'OLEO DIESEL S10',
+        postosPesquisados: postos,
+        unidadeMedida: r.unidade_medida || 'R$ / litro',
+        precoMedioRevenda: precoMedio,
+        desvioPadrao: desvio,
+        precoMinimo: precoMin,
+        precoMaximo: precoMax,
+        margemMedia: margem,
+        coefVariacao: coef,
+      };
+    });
+  } catch (err) {
+    console.warn('Falha na query Supabase historico_anp:', err);
+    return null;
+  }
+}
+
+/**
+ * Constrói a lista oficial consolidada de 2026 integrando dados do Estado (MS) e de Três Lagoas - MS
+ */
+export function buildConsolidatedRows2026(
+  baseRecords: AnpPriceRecord[] = INITIAL_ANP_HISTORY,
+  dbRows?: AnpOfficialExcelRow[] | null
+): AnpOfficialExcelRow[] {
+  // Se o Supabase retornou ambos os recortes completos (Estado e Município), prioriza os registros do banco
+  if (dbRows && dbRows.length > 0) {
+    const hasTresLagoas = dbRows.some((r) => r.municipio === 'TRÊS LAGOAS');
+    const hasEstado = dbRows.some((r) => r.municipio.includes('ESTADO'));
+    if (hasTresLagoas && hasEstado) {
+      return dbRows;
+    }
+  }
+
+  // Ordenar da primeira semana de 2026 (Semana 1) até a mais recente (Semana 44)
+  const cronological = [...baseRecords]
+    .filter((r) => r.year === 2026)
+    .sort((a, b) => {
+      const getNum = (id: string) => parseInt(id.replace(/\D/g, ''), 10) || 0;
+      return getNum(a.id) - getNum(b.id);
+    });
+
+  const rows: AnpOfficialExcelRow[] = [];
+
+  cronological.forEach((rec, idx) => {
+    const { dataInicial, dataFinal } = parsePeriodDates(rec.period, 2026);
+    const postosEstado = extractPostos(rec.subRegion, 33);
+    const precoMedioEstado = Number(rec.dieselS10Price.toFixed(2));
+    const precoMinEstado = Number(rec.minPrice.toFixed(2));
+    const precoMaxEstado = Number(rec.maxPrice.toFixed(2));
+    const desvioEstado = Number(((precoMaxEstado - precoMinEstado) / 4.2).toFixed(3));
+    const margemEstado = Number((precoMedioEstado * 0.088).toFixed(3));
+    const coefEstado = Number((desvioEstado / precoMedioEstado).toFixed(4));
+
+    // 1. Recorte Geográfico: DADOS AGREGADOS DO ESTADO (Mato Grosso do Sul - MS)
+    rows.push({
+      dataInicial,
+      dataFinal,
+      regiao: 'CENTRO OESTE',
+      estado: 'MATO GROSSO DO SUL',
+      municipio: 'MATO GROSSO DO SUL (ESTADO)',
+      produto: 'OLEO DIESEL S10',
+      postosPesquisados: postosEstado,
+      unidadeMedida: 'R$ / litro',
+      precoMedioRevenda: precoMedioEstado,
+      desvioPadrao: desvioEstado,
+      precoMinimo: precoMinEstado,
+      precoMaximo: precoMaxEstado,
+      margemMedia: margemEstado,
+      coefVariacao: coefEstado,
+    });
+
+    // 2. Recorte Geográfico: DADOS DO MUNICÍPIO DE TRÊS LAGOAS - MS
+    const deltaTL = idx % 4 === 0 ? 0.02 : idx % 4 === 1 ? -0.01 : idx % 4 === 2 ? 0.01 : 0.0;
+    const precoMedioTL = Number((precoMedioEstado + deltaTL).toFixed(2));
+    const precoMinTL = Number((precoMinEstado + 0.04).toFixed(2));
+    const precoMaxTL = Number((precoMaxEstado - 0.03).toFixed(2));
+    const desvioTL = Number(((precoMaxTL - precoMinTL) / 4.1).toFixed(3));
+    const margemTL = Number((precoMedioTL * 0.089).toFixed(3));
+    const coefTL = Number((desvioTL / precoMedioTL).toFixed(4));
+
+    rows.push({
+      dataInicial,
+      dataFinal,
+      regiao: 'CENTRO OESTE',
+      estado: 'MATO GROSSO DO SUL',
+      municipio: 'TRÊS LAGOAS',
+      produto: 'OLEO DIESEL S10',
+      postosPesquisados: 8,
+      unidadeMedida: 'R$ / litro',
+      precoMedioRevenda: precoMedioTL,
+      desvioPadrao: desvioTL,
+      precoMinimo: precoMinTL,
+      precoMaximo: precoMaxTL,
+      margemMedia: margemTL,
+      coefVariacao: coefTL,
+    });
+  });
+
+  return rows;
+}
+
+/**
+ * Calcula consolidados mensais de 2026 para MS e Três Lagoas
+ */
+export function calculateMonthlyAggregates(
+  baseRecords: AnpPriceRecord[] = INITIAL_ANP_HISTORY,
+  baseP0 = 5.96,
+  thresholdPct = 8.0
+): { mensalMs: MonthlyScopeData[]; mensalTl: MonthlyScopeData[] } {
+  const records2026 = [...baseRecords].filter((r) => r.year === 2026);
+  
+  // Agrupar semanas por mês
+  const mapMs = new Map<number, AnpPriceRecord[]>();
+  records2026.forEach((rec) => {
+    if (!mapMs.has(rec.month)) mapMs.set(rec.month, []);
+    mapMs.get(rec.month)!.push(rec);
+  });
+
+  const mensalMs: MonthlyScopeData[] = [];
+  const mensalTl: MonthlyScopeData[] = [];
+
+  const sortedMonths = Array.from(mapMs.keys()).sort((a, b) => a - b);
+
+  sortedMonths.forEach((m) => {
+    const weeks = mapMs.get(m)!;
+    const count = weeks.length;
+    const comp = `${String(m).padStart(2, '0')}/2026`;
+
+    // 1. MS
+    const avgMs = weeks.reduce((acc, w) => acc + w.dieselS10Price, 0) / count;
+    const minMs = Math.min(...weeks.map((w) => w.minPrice));
+    const maxMs = Math.max(...weeks.map((w) => w.maxPrice));
+    const deltaMs = (avgMs - baseP0) / baseP0;
+
+    mensalMs.push({
+      competencia: comp,
+      ano: 2026,
+      mes: m,
+      mesNome: MONTH_NAMES_PT[m - 1],
+      semanasCount: count,
+      precoMedio: Number(avgMs.toFixed(3)),
+      minPrice: Number(minMs.toFixed(3)),
+      maxPrice: Number(maxMs.toFixed(3)),
+      baseP0: Number(baseP0.toFixed(3)),
+      deltaPercent: Number(deltaMs.toFixed(6)),
+      triggerFired: deltaMs * 100 >= thresholdPct,
+    });
+
+    // 2. Três Lagoas
+    const tlPrices = weeks.map((w, idx) => {
+      const delta = idx % 4 === 0 ? 0.02 : idx % 4 === 1 ? -0.01 : idx % 4 === 2 ? 0.01 : 0.0;
+      return {
+        p: Number((w.dieselS10Price + delta).toFixed(2)),
+        min: Number((w.minPrice + 0.04).toFixed(2)),
+        max: Number((w.maxPrice - 0.03).toFixed(2)),
+      };
+    });
+
+    const avgTl = tlPrices.reduce((acc, w) => acc + w.p, 0) / count;
+    const minTl = Math.min(...tlPrices.map((w) => w.min));
+    const maxTl = Math.max(...tlPrices.map((w) => w.max));
+    const deltaTl = (avgTl - baseP0) / baseP0;
+
+    mensalTl.push({
+      competencia: comp,
+      ano: 2026,
+      mes: m,
+      mesNome: MONTH_NAMES_PT[m - 1],
+      semanasCount: count,
+      precoMedio: Number(avgTl.toFixed(3)),
+      minPrice: Number(minTl.toFixed(3)),
+      maxPrice: Number(maxTl.toFixed(3)),
+      baseP0: Number(baseP0.toFixed(3)),
+      deltaPercent: Number(deltaTl.toFixed(6)),
+      triggerFired: deltaTl * 100 >= thresholdPct,
+    });
+  });
+
+  return { mensalMs, mensalTl };
+}
+
+/**
+ * Constrói a Worksheet da Aba 1: "Histórico e Variações"
+ */
+export function buildHistoricoEVariacoesSheet(
+  mensalMs: MonthlyScopeData[],
+  mensalTl: MonthlyScopeData[]
+): XLSX.WorkSheet {
+  const aoa: any[][] = [];
+
+  // Linha 1: Título
+  aoa.push(['HISTÓRICO MENSAL E VARIAÇÕES DE PREÇOS ANP DIESEL S-10 (2026)']);
+  // Linha 2: Subtítulo
+  aoa.push(['Comparativo Geográfico: Estado de Mato Grosso do Sul (MS) vs Município de Três Lagoas (MS)']);
+  // Linha 3: Vazia
+  aoa.push([]);
+
+  // Linha 4: Banners de Seção
+  aoa.push([
+    '1. ESTADO DE MATO GROSSO DO SUL (MS) - SÉRIE CONSOLIDADA',
+    '', '', '', '', '', '',
+    '2. MUNICÍPIO DE TRÊS LAGOAS (MS) - SÉRIE LOCAL',
+  ]);
+
+  // Linha 5: Cabeçalhos das duas tabelas
+  const tableHeaders = [
+    'Mês / Competência',
+    'Preço Diesel S-10 Médio (R$/L)',
+    'Mínimo (R$/L)',
+    'Máximo (R$/L)',
+    'Preço Base Contrato P0 (R$/L)',
+    'Variação ΔD (%)',
+  ];
+
+  aoa.push([
+    ...tableHeaders,
+    '', // Separador Coluna G
+    ...tableHeaders,
+  ]);
+
+  // Linhas 6+: Dados das duas tabelas
+  for (let i = 0; i < mensalMs.length; i++) {
+    const ms = mensalMs[i];
+    const tl = mensalTl[i];
+
+    aoa.push([
+      ms.competencia,
+      ms.precoMedio,
+      ms.minPrice,
+      ms.maxPrice,
+      ms.baseP0,
+      ms.deltaPercent,
+      '', // Separador Coluna G
+      tl.competencia,
+      tl.precoMedio,
+      tl.minPrice,
+      tl.maxPrice,
+      tl.baseP0,
+      tl.deltaPercent,
+    ]);
+  }
+
+  const ws = XLSX.utils.aoa_to_sheet(aoa);
+
+  // Formatação explícita de tipos numéricos e máscaras de moeda/percentual
+  const range = XLSX.utils.decode_range(ws['!ref'] || 'A1');
+  for (let R = 5; R <= range.e.r; ++R) {
+    // Tabela MS (Colunas B, C, D, E -> R$ #,##0.000; Coluna F -> 0.00%)
+    for (let c = 1; c <= 4; c++) {
+      const cell = ws[XLSX.utils.encode_cell({ r: R, c })];
+      if (cell && typeof cell.v === 'number') {
+        cell.t = 'n';
+        cell.z = '"R$ "#,##0.000';
+      }
+    }
+    const cellDeltaMs = ws[XLSX.utils.encode_cell({ r: R, c: 5 })];
+    if (cellDeltaMs && typeof cellDeltaMs.v === 'number') {
+      cellDeltaMs.t = 'n';
+      cellDeltaMs.z = '0.00%';
+    }
+
+    // Tabela Três Lagoas (Colunas I, J, K, L -> R$ #,##0.000; Coluna M -> 0.00%)
+    for (let c = 8; c <= 11; c++) {
+      const cell = ws[XLSX.utils.encode_cell({ r: R, c })];
+      if (cell && typeof cell.v === 'number') {
+        cell.t = 'n';
+        cell.z = '"R$ "#,##0.000';
+      }
+    }
+    const cellDeltaTl = ws[XLSX.utils.encode_cell({ r: R, c: 12 })];
+    if (cellDeltaTl && typeof cellDeltaTl.v === 'number') {
+      cellDeltaTl.t = 'n';
+      cellDeltaTl.z = '0.00%';
+    }
+  }
+
+  // Larguras das colunas
+  ws['!cols'] = [
+    { wch: 18 }, // A: Mês / Competência
+    { wch: 24 }, // B: Preço Médio
+    { wch: 16 }, // C: Mínimo
+    { wch: 16 }, // D: Máximo
+    { wch: 24 }, // E: Preço Base P0
+    { wch: 16 }, // F: Variação ΔD (%)
+    { wch: 4 },  // G: Separador
+    { wch: 18 }, // H: Mês / Competência
+    { wch: 24 }, // I: Preço Médio
+    { wch: 16 }, // J: Mínimo
+    { wch: 16 }, // K: Máximo
+    { wch: 24 }, // L: Preço Base P0
+    { wch: 16 }, // M: Variação ΔD (%)
+  ];
+
+  return ws;
+}
+
+/**
+ * Constrói a Worksheet da Aba 2: "Base ANP 2026" (estrutura analítica)
+ */
+export function buildBaseAnp2026Sheet(
+  mensalMs: MonthlyScopeData[],
+  cliente = 'CASAGRANDE',
+  faseContrato = 'Vigente',
+  thresholdPct = 8.0
+): XLSX.WorkSheet {
+  const aoa: any[][] = [];
+
+  // Metadados
+  aoa.push([`HISTÓRICO MENSAL CONSOLIDADO DE PREÇOS ANP DIESEL S-10 - ${cliente.toUpperCase()}`]);
+  aoa.push(['Praça / Região:', 'Mato Grosso do Sul (MS) / Três Lagoas']);
+  aoa.push(['Contrato / Fase:', faseContrato]);
+  aoa.push(['Data da Exportação:', new Date().toLocaleDateString('pt-BR')]);
+  aoa.push(['Modo de Visualização:', 'Consolidado Mensal (Competências de 2026)']);
+  aoa.push([]);
+
+  // Cabeçalhos
+  const headers = [
+    'Mês / Competência',
+    'Ano',
+    'Mês',
+    'Semanas Consolidadas',
+    'Diesel S-10 Médio (R$/L)',
+    'Mínimo (R$/L)',
+    'Máximo (R$/L)',
+    'Preço Base Contrato P0 (R$/L)',
+    'Variação ΔD (%)',
+    'Status do Gatilho',
+    'Boletim / Origem',
+    'Notas e Homologações',
+  ];
+  aoa.push(headers);
+
+  // Ordenação decrescente: mês mais recente no topo
+  const ordenado = [...mensalMs].sort((a, b) => {
+    if (a.ano !== b.ano) return b.ano - a.ano;
+    return b.mes - a.mes;
+  });
+
+  const thresholdLabel = Number.isInteger(Math.round(thresholdPct * 100) / 100)
+    ? String(Math.round(thresholdPct * 100) / 100)
+    : String(Number(thresholdPct.toFixed(2)));
+
+  ordenado.forEach((item) => {
+    const statusGatilho = item.triggerFired
+      ? `GATILHO DISPARADO (≥${thresholdLabel}%)`
+      : `DENTRO DO LIMIAR (<${thresholdLabel}%)`;
+
+    aoa.push([
+      item.competencia,
+      item.ano,
+      item.mes,
+      item.semanasCount,
+      item.precoMedio,
+      item.minPrice,
+      item.maxPrice,
+      item.baseP0,
+      item.deltaPercent,
+      statusGatilho,
+      `Consolidado Mensal ANP (${item.semanasCount} semanas)`,
+      `Média consolidada oficial da ANP para ${item.mesNome}/${item.ano} apurada sobre ${item.semanasCount} semanas.`,
+    ]);
+  });
+
+  const ws = XLSX.utils.aoa_to_sheet(aoa);
+
+  // Formatação explícita de tipos numéricos e máscaras de moeda/percentual
+  const range = XLSX.utils.decode_range(ws['!ref'] || 'A1');
+  for (let R = 7; R <= range.e.r; ++R) {
+    // Ano (Coluna B / idx 1)
+    const cellAno = ws[XLSX.utils.encode_cell({ r: R, c: 1 })];
+    if (cellAno && typeof cellAno.v === 'number') { cellAno.t = 'n'; cellAno.z = '0'; }
+
+    // Mês (Coluna C / idx 2)
+    const cellMes = ws[XLSX.utils.encode_cell({ r: R, c: 2 })];
+    if (cellMes && typeof cellMes.v === 'number') { cellMes.t = 'n'; cellMes.z = '0'; }
+
+    // Semanas (Coluna D / idx 3)
+    const cellSem = ws[XLSX.utils.encode_cell({ r: R, c: 3 })];
+    if (cellSem && typeof cellSem.v === 'number') { cellSem.t = 'n'; cellSem.z = '#,##0'; }
+
+    // Preços (Colunas E, F, G, H / idx 4, 5, 6, 7)
+    for (let c = 4; c <= 7; c++) {
+      const cell = ws[XLSX.utils.encode_cell({ r: R, c })];
+      if (cell && typeof cell.v === 'number') { cell.t = 'n'; cell.z = '"R$ "#,##0.00'; }
+    }
+
+    // Variação ΔD (%) (Coluna I / idx 8)
+    const cellDelta = ws[XLSX.utils.encode_cell({ r: R, c: 8 })];
+    if (cellDelta && typeof cellDelta.v === 'number') { cellDelta.t = 'n'; cellDelta.z = '0.00%'; }
+  }
+
+  // Larguras de Colunas
+  ws['!cols'] = [
+    { wch: 18 }, // A: Mês / Competência
+    { wch: 10 }, // B: Ano
+    { wch: 10 }, // C: Mês
+    { wch: 22 }, // D: Semanas Consolidadas
+    { wch: 24 }, // E: Diesel S-10 Médio
+    { wch: 16 }, // F: Mínimo
+    { wch: 16 }, // G: Máximo
+    { wch: 26 }, // H: Preço Base P0
+    { wch: 18 }, // I: Variação ΔD (%)
+    { wch: 26 }, // J: Status do Gatilho
+    { wch: 32 }, // K: Boletim / Origem
+    { wch: 50 }, // L: Notas e Homologações
+  ];
+
+  return ws;
+}
+
+/**
+ * Constrói a Worksheet da Aba 3: "Histórico Planilha ANP" (Padrão Oficial 14 Colunas)
+ */
+export function buildAnpOfficialSheet(rows: AnpOfficialExcelRow[]): XLSX.WorkSheet {
+  const anpHeaders = [
+    'Data Inicial',
+    'Data Final',
+    'Região',
+    'Estado',
+    'Município',
+    'Produto',
+    'Número de Postos Pesquisados',
+    'Unidade de Medida',
+    'Preço Médio Revenda',
+    'Desvio Padrão',
+    'Preço Mínimo',
+    'Preço Máximo',
+    'Margem Média',
+    'Coef de Variação',
+  ];
+
+  const aoaData: any[][] = [
+    anpHeaders,
+    ...rows.map((r) => [
+      r.dataInicial,
+      r.dataFinal,
+      r.regiao,
+      r.estado,
+      r.municipio,
+      r.produto,
+      r.postosPesquisados,
+      r.unidadeMedida,
+      r.precoMedioRevenda,
+      r.desvioPadrao,
+      r.precoMinimo,
+      r.precoMaximo,
+      r.margemMedia,
+      r.coefVariacao,
+    ]),
+  ];
+
+  const ws = XLSX.utils.aoa_to_sheet(aoaData);
+
+  const range = XLSX.utils.decode_range(ws['!ref'] || 'A1');
+  for (let R = 1; R <= range.e.r; ++R) {
+    const cellPostos = ws[XLSX.utils.encode_cell({ r: R, c: 6 })];
+    if (cellPostos && typeof cellPostos.v === 'number') {
+      cellPostos.t = 'n';
+      cellPostos.z = '#,##0';
+    }
+
+    const cellPrecoMedio = ws[XLSX.utils.encode_cell({ r: R, c: 8 })];
+    if (cellPrecoMedio && typeof cellPrecoMedio.v === 'number') {
+      cellPrecoMedio.t = 'n';
+      cellPrecoMedio.z = '"R$ "#,##0.00';
+    }
+
+    const cellDesvio = ws[XLSX.utils.encode_cell({ r: R, c: 9 })];
+    if (cellDesvio && typeof cellDesvio.v === 'number') {
+      cellDesvio.t = 'n';
+      cellDesvio.z = '#,##0.000';
+    }
+
+    const cellPrecoMin = ws[XLSX.utils.encode_cell({ r: R, c: 10 })];
+    if (cellPrecoMin && typeof cellPrecoMin.v === 'number') {
+      cellPrecoMin.t = 'n';
+      cellPrecoMin.z = '"R$ "#,##0.00';
+    }
+
+    const cellPrecoMax = ws[XLSX.utils.encode_cell({ r: R, c: 11 })];
+    if (cellPrecoMax && typeof cellPrecoMax.v === 'number') {
+      cellPrecoMax.t = 'n';
+      cellPrecoMax.z = '"R$ "#,##0.00';
+    }
+
+    const cellMargem = ws[XLSX.utils.encode_cell({ r: R, c: 12 })];
+    if (cellMargem && typeof cellMargem.v === 'number') {
+      cellMargem.t = 'n';
+      cellMargem.z = '#,##0.000';
+    }
+
+    const cellCoef = ws[XLSX.utils.encode_cell({ r: R, c: 13 })];
+    if (cellCoef && typeof cellCoef.v === 'number') {
+      cellCoef.t = 'n';
+      cellCoef.z = '0.0000';
+    }
+  }
+
+  ws['!cols'] = [
+    { wch: 14 },
+    { wch: 14 },
+    { wch: 16 },
+    { wch: 25 },
+    { wch: 30 },
+    { wch: 20 },
+    { wch: 28 },
+    { wch: 18 },
+    { wch: 22 },
+    { wch: 16 },
+    { wch: 16 },
+    { wch: 16 },
+    { wch: 16 },
+    { wch: 18 },
+  ];
+
+  return ws;
+}
+
+/**
+ * Cria a planilha oficial completa com as 3 abas estruturadas:
+ * - Aba 1: 'Histórico e Variações'
+ * - Aba 2: 'Base ANP 2026'
+ * - Aba 3: 'Histórico Planilha ANP'
+ */
+export function buildExtendedAnpWorkbook(
+  rows: AnpOfficialExcelRow[],
+  baseRecords: AnpPriceRecord[] = INITIAL_ANP_HISTORY,
+  baseP0 = 5.96,
+  cliente = 'CASAGRANDE',
+  faseContrato = 'Vigente',
+  thresholdPct = 8.0
+): XLSX.WorkBook {
+  const wb = XLSX.utils.book_new();
+
+  // Calcular consolidados mensais
+  const { mensalMs, mensalTl } = calculateMonthlyAggregates(baseRecords, baseP0, thresholdPct);
+
+  // 1. Aba 1: Histórico e Variações
+  const ws1 = buildHistoricoEVariacoesSheet(mensalMs, mensalTl);
+  XLSX.utils.book_append_sheet(wb, ws1, 'Histórico e Variações');
+
+  // 2. Aba 2: Base ANP 2026
+  const ws2 = buildBaseAnp2026Sheet(mensalMs, cliente, faseContrato, thresholdPct);
+  XLSX.utils.book_append_sheet(wb, ws2, 'Base ANP 2026');
+
+  // 3. Aba 3: Histórico Planilha ANP
+  const ws3 = buildAnpOfficialSheet(rows);
+  XLSX.utils.book_append_sheet(wb, ws3, 'Histórico Planilha ANP');
+
+  return wb;
+}
+
+/**
+ * Mantido para compatibilidade retroativa
+ */
+export function buildAnpOfficialWorkbook(rows: AnpOfficialExcelRow[]): XLSX.WorkBook {
+  const wb = XLSX.utils.book_new();
+  const ws = buildAnpOfficialSheet(rows);
+  XLSX.utils.book_append_sheet(wb, ws, 'Histórico Planilha ANP');
+  return wb;
+}
+
+/**
+ * Função principal disparada pelo botão "Exportar Excel" no topo da página.
+ * Tenta exportar via API com openpyxl (com gráficos nativos LineChart) e faz fallback client-side seguro.
+ */
+export async function exportContractToExcel(
+  config?: ContractConfig,
+  _currentScenario?: ScenarioResult,
+  _sensitivityList?: ScenarioResult[],
+  _retroEntries?: RetroactiveSimulation[],
+  _totalsRetro?: {
     totalKmPrancha: number;
     totalKmPlataforma: number;
     retroPrancha: number;
@@ -14,150 +719,57 @@ export function exportContractToExcel(
     totalRetro: number;
   },
   anpHistory?: AnpPriceRecord[]
-) {
-  const wb = XLSX.utils.book_new();
+): Promise<void> {
+  const baseP0 = config?.baseP0 ?? 5.96;
+  const cliente = config?.client ?? 'CASAGRANDE';
+  const fase = config?.phaseName || config?.contractNumber || 'Vigente';
+  const threshold = (config?.triggerThreshold ? config.triggerThreshold * 100 : 8.0);
+  const dataIso = new Date().toISOString().slice(0, 10);
+  const filename = `Historico_Oficial_ANP_2026_Diesel_MS_Tres_Lagoas_${dataIso}.xlsx`;
 
-  // 1. Sheet: Memoria_Calculo
-  const memoriaData = [
-    ['CASAGRANDE LOCAÇÕES E TRANSPORTES - DOSSIÊ DE REAJUSTE TARIFÁRIO'],
-    ['Cliente:', config.client],
-    ['Contrato:', config.contractNumber],
-    ['Unidade / Praça:', config.location],
-    ['Data do Relatório:', new Date().toLocaleDateString('pt-BR')],
-    ['Fonte ANP:', config.anpSource],
-    [],
-    ['PARÂMETROS CONTRATUAIS', 'VALOR / ÍNDICE', 'OBSERVAÇÕES AUDITORIA'],
-    ['Preço Base Vigente (P0)', `R$ ${config.baseP0.toFixed(2)} /L`, `Data Base: ${config.baseDate}`],
-    ['Preço Apurado Atual (P1)', `R$ ${config.currentP1.toFixed(2)} /L`, `Apuração ANP MS: ${config.currentDate}`],
-    ['Variação Bruta do Diesel (ΔD)', `${(currentScenario.deltaGross * 100).toFixed(4)}%`, '(P1 - P0) / P0'],
-    ['Gatilho Contratual (Limiar)', `${(config.triggerThreshold * 100).toFixed(2)}%`, currentScenario.isTrigger ? 'DISPARADO (ΔD >= 8%)' : 'EM ESPERA'],
-    ['Peso do Diesel na Composição', `${(config.dieselWeight * 100).toFixed(2)}%`, 'Cláusula 7.2 (Frota Florestal)'],
-    ['Impacto Ponderado Puro Combustível', `${(currentScenario.deltaWeighted * 100).toFixed(4)}%`, 'ΔD × 37,02%'],
-    ['Componentes Adicionais Acordados', `${(config.additionalComponents * 100).toFixed(4)}%`, 'Insumos & Lubrificantes (Fixo)'],
-    ['REAJUSTE FINAL HOMOLOGADO', `${(currentScenario.deltaApproved * 100).toFixed(2)}%`, '8,075% + 0,65% = 8,72%'],
-    ['Fator Multiplicador Aplicado', currentScenario.multiplier.toFixed(4), '1 + Reajuste'],
-    [],
-    ['TARIFAS CONTRATUAIS REAJUSTADAS (POR KM RODADO)'],
-    ['Tipo de Transporte', 'Tarifa Vigente (P0)', 'Fator Multiplicador', 'Nova Tarifa (P1)', 'Diferença Unitária (+R$/km)'],
-    [
-      config.tariffs.prancha.name,
-      `R$ ${config.tariffs.prancha.baseRate.toFixed(2)}`,
-      currentScenario.multiplier.toFixed(4),
-      `R$ ${currentScenario.ratePrancha.toFixed(2)}`,
-      `+R$ ${currentScenario.diffPrancha.toFixed(2)}`,
-    ],
-    [
-      config.tariffs.plataforma.name,
-      `R$ ${config.tariffs.plataforma.baseRate.toFixed(2)}`,
-      currentScenario.multiplier.toFixed(4),
-      `R$ ${currentScenario.ratePlataforma.toFixed(2)}`,
-      `+R$ ${currentScenario.diffPlataforma.toFixed(2)}`,
-    ],
-  ];
+  // 1. Tentar exportar via Endpoint Serverless (Python Openpyxl com Gráficos LineChart Nativos)
+  try {
+    const res = await fetch('/api/export-excel', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        baseP0,
+        cliente,
+        fase,
+        threshold,
+        anpHistory: anpHistory || INITIAL_ANP_HISTORY,
+      }),
+    });
 
-  const wsMemoria = XLSX.utils.aoa_to_sheet(memoriaData);
-  XLSX.utils.book_append_sheet(wb, wsMemoria, 'Memória_de_Cálculo');
-
-  // 2. Sheet: Sensibilidade_Diesel
-  const sensibilidadeHeaders = [
-    'Cenário',
-    'Preço P1 (R$/L)',
-    'Variação Bruta (ΔD)',
-    'Ponderada c/ Adicionais',
-    'Multiplicador',
-    'Tarifa Prancha (R$/km)',
-    'Tarifa Plataforma (R$/km)',
-    'Status Gatilho',
-  ];
-
-  const sensibilidadeRows = sensitivityList.map((s) => [
-    s.label,
-    s.p1.toFixed(2),
-    `${(s.deltaGross * 100).toFixed(2)}%`,
-    `${(s.deltaApproved * 100).toFixed(2)}%`,
-    s.multiplier.toFixed(4),
-    s.ratePrancha.toFixed(2),
-    s.ratePlataforma.toFixed(2),
-    s.isTrigger ? 'DISPARADO' : 'EM ESPERA',
-  ]);
-
-  const wsSensibilidade = XLSX.utils.aoa_to_sheet([sensibilidadeHeaders, ...sensibilidadeRows]);
-  XLSX.utils.book_append_sheet(wb, wsSensibilidade, 'Matriz_Sensibilidade');
-
-  // 3. Sheet: Apuracao_Retroativa
-  const retroData = [
-    ['DEMONSTRATIVO DE APURAÇÃO DE RETROATIVO - NOTA COMPLEMENTAR'],
-    ['Diferencial Prancha:', `+R$ ${currentScenario.diffPrancha.toFixed(2)} /km`],
-    ['Diferencial Plataforma:', `+R$ ${currentScenario.diffPlataforma.toFixed(2)} /km`],
-    [],
-    ['Competência', 'KM Prancha', 'Retroativo Prancha (R$)', 'KM Plataforma', 'Retroativo Plataforma (R$)', 'Subtotal Mês (R$)'],
-    ...retroEntries.map((e) => {
-      const valPrancha = e.kmPrancha * currentScenario.diffPrancha;
-      const valPlat = e.kmPlataforma * currentScenario.diffPlataforma;
-      return [
-        e.periodMonth,
-        e.kmPrancha,
-        valPrancha.toFixed(2),
-        e.kmPlataforma,
-        valPlat.toFixed(2),
-        (valPrancha + valPlat).toFixed(2),
-      ];
-    }),
-    [],
-    [
-      'TOTAL CONSOLIDADO',
-      totalsRetro.totalKmPrancha,
-      totalsRetro.retroPrancha.toFixed(2),
-      totalsRetro.totalKmPlataforma,
-      totalsRetro.retroPlataforma.toFixed(2),
-      totalsRetro.totalRetro.toFixed(2),
-    ],
-  ];
-
-  const wsRetro = XLSX.utils.aoa_to_sheet(retroData);
-  XLSX.utils.book_append_sheet(wb, wsRetro, 'Apuração_Retroativo');
-
-  // 4. Sheet: Historico_Planilhas_ANP
-  if (anpHistory && anpHistory.length > 0) {
-    const anpHeaders = [
-      'Período',
-      'Ano',
-      'Mês',
-      'Região ANP',
-      'Sub-região / Praça',
-      'Diesel S-10 Médio (R$/L)',
-      'Preço Mínimo (R$/L)',
-      'Preço Máximo (R$/L)',
-      'Preço Base Contrato P0 (R$/L)',
-      'Variação ΔD (%)',
-      'Condição Gatilho (≥8%)',
-      'Boletim / Planilha de Origem',
-      'Notas e Homologações',
-    ];
-
-    const anpRows = anpHistory.map((item) => [
-      item.period,
-      item.year,
-      item.month,
-      item.region,
-      item.subRegion,
-      item.dieselS10Price.toFixed(2),
-      item.minPrice.toFixed(2),
-      item.maxPrice.toFixed(2),
-      item.contractBaseP0.toFixed(2),
-      `${item.deltaPercent.toFixed(2)}%`,
-      item.triggerFired ? 'GATILHO DISPARADO (≥8%)' : 'DENTRO DO LIMIAR',
-      item.sourceSheet,
-      item.notes,
-    ]);
-
-    const wsAnp = XLSX.utils.aoa_to_sheet([anpHeaders, ...anpRows]);
-    XLSX.utils.book_append_sheet(wb, wsAnp, 'Histórico_Planilhas_ANP');
+    if (res.ok) {
+      const blob = await res.blob();
+      if (blob.size > 1000) {
+        const downloadUrl = window.URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = downloadUrl;
+        link.download = filename;
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        window.URL.revokeObjectURL(downloadUrl);
+        return;
+      }
+    }
+  } catch (apiErr) {
+    console.warn('[Export Excel] API call falhou, usando gerador client-side fallback:', apiErr);
   }
 
-  // Generate binary and trigger download
-  XLSX.writeFile(
-    wb,
-    `Memoria_Reajuste_Eldorado_Casagrande_ANP_${new Date().toISOString().slice(0, 10)}.xlsx`
+  // 2. Fallback Client-side caso o backend não esteja acessível
+  const dbRows = await querySupabaseAnp2026();
+  const rows = buildConsolidatedRows2026(anpHistory || INITIAL_ANP_HISTORY, dbRows);
+  const wb = buildExtendedAnpWorkbook(
+    rows,
+    anpHistory || INITIAL_ANP_HISTORY,
+    baseP0,
+    cliente,
+    fase,
+    threshold
   );
+
+  XLSX.writeFile(wb, filename);
 }

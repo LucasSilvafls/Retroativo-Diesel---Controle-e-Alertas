@@ -18,51 +18,66 @@ import {
   Info,
   CheckCircle,
   Database,
+  Plus,
+  Clock,
 } from 'lucide-react';
 import { ContractConfig } from '@/lib/types';
 import { ENTERPRISE_CONTRACTS } from '@/lib/contractsData';
+import { formatDateBR, formatDateISO } from '@/lib/anpUtils';
+import { isSameContract } from '@/lib/contractUtils';
 
 interface ContractConfigModalProps {
   isOpen: boolean;
   onClose: () => void;
   contract: ContractConfig;
+  contracts?: ContractConfig[];
   onSaveContract: (updatedContract: ContractConfig) => void;
   onResetToDefault: () => void;
   onLiveUpdate?: (updatedContract: ContractConfig) => void;
+  onSelectContract?: (contract: ContractConfig) => void;
+  onCreatePhase?: (baseContract: ContractConfig) => void;
 }
 
 export function ContractConfigModal({
   isOpen,
   onClose,
   contract,
+  contracts = [],
   onSaveContract,
   onResetToDefault,
   onLiveUpdate,
+  onSelectContract,
+  onCreatePhase,
 }: ContractConfigModalProps) {
   const [formData, setFormData] = useState<ContractConfig>(contract);
   const initialSnapshotRef = React.useRef<ContractConfig>(contract);
+  const wasOpenRef = React.useRef<boolean>(false);
+  const lastContractIdRef = React.useRef<string | undefined>(contract.id);
   const [activeTab, setActiveTab] = useState<'geral' | 'tarifas' | 'gatilho'>('geral');
   const [savedSuccess, setSavedSuccess] = useState(false);
 
-  // Synchronize state when modal opens or contract changes
+  // Synchronize state when modal opens or active contract phase switches
   useEffect(() => {
-    if (isOpen) {
+    const justOpened = isOpen && !wasOpenRef.current;
+    const switchedContract = isOpen && contract.id !== lastContractIdRef.current;
+
+    if (justOpened || switchedContract) {
       setFormData(contract);
       initialSnapshotRef.current = contract;
+      lastContractIdRef.current = contract.id;
       setSavedSuccess(false);
     }
+    wasOpenRef.current = isOpen;
   }, [isOpen, contract]);
 
   if (!isOpen) return null;
 
   const updateFormData = (updater: (prev: ContractConfig) => ContractConfig) => {
-    setFormData((prev) => {
-      const next = updater(prev);
-      if (onLiveUpdate) {
-        onLiveUpdate(next);
-      }
-      return next;
-    });
+    const next = updater(formData);
+    setFormData(next);
+    if (onLiveUpdate) {
+      onLiveUpdate(next);
+    }
   };
 
   const handleCancel = () => {
@@ -74,12 +89,8 @@ export function ContractConfigModal({
 
   const handleResetToDefaultClick = () => {
     const defaultMatched =
-      ENTERPRISE_CONTRACTS.find(
-        (c) =>
-          (c.id && formData.id && c.id === formData.id) ||
-          (c.contractNumber && formData.contractNumber && c.contractNumber === formData.contractNumber) ||
-          c.client === formData.client
-      ) || ENTERPRISE_CONTRACTS[0];
+      ENTERPRISE_CONTRACTS.find((c) => isSameContract(c, formData)) ||
+      ENTERPRISE_CONTRACTS[0];
     setFormData(defaultMatched);
     initialSnapshotRef.current = defaultMatched;
     onResetToDefault();
@@ -104,7 +115,12 @@ export function ContractConfigModal({
   const isTriggerActive = simulatedDeltaGross >= formData.triggerThreshold * 100;
   const simulatedWeighted = simulatedDeltaGross * formData.dieselWeight;
   const simulatedMultiplier =
-    1 + (simulatedWeighted / 100 + formData.additionalComponents);
+    1 + (simulatedWeighted / 100);
+
+  // Contratos do mesmo cliente para alternância rápida de fases
+  const sameClientContracts = contracts.filter(
+    (c) => c.client.toLowerCase().trim() === formData.client.toLowerCase().trim()
+  );
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/75 backdrop-blur-sm animate-in fade-in-0 duration-200">
@@ -125,14 +141,14 @@ export function ContractConfigModal({
                 id="modal-contract-title"
                 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2"
               >
-                <span>Painel de Parâmetros Contratuais & Gatilho</span>
+                <span>Painel de Parâmetros Contratuais & Vigências</span>
                 <span className="text-[10px] font-mono px-2 py-0.5 rounded-md uppercase font-semibold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 flex items-center gap-1">
                   <Database className="w-3 h-3" />
                   Salvo no Navegador
                 </span>
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Defina os parâmetros de empresa, tarifas contratuais, bases e limiares de gatilho.
+                Defina as datas de início e fim da vigência, fases contratuais, tarifas e regras de gatilho.
               </p>
             </div>
           </div>
@@ -146,6 +162,54 @@ export function ContractConfigModal({
           </button>
         </div>
 
+        {/* Barra de Fases da Empresa Selecionada */}
+        {sameClientContracts.length > 0 && (
+          <div className="px-5 sm:px-6 py-2.5 bg-slate-50 dark:bg-[#0c1017] border-b border-slate-200 dark:border-[#283548] flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 flex-wrap text-xs">
+              <span className="font-semibold text-slate-500 dark:text-slate-400 flex items-center gap-1">
+                <Clock className="w-3.5 h-3.5 text-emerald-500" />
+                Fases de {formData.client}:
+              </span>
+              {sameClientContracts.map((c) => {
+                const isCurrent = isSameContract(c, formData);
+                return (
+                  <button
+                    key={c.id || `${c.client}-${c.phaseName || c.contractNumber}`}
+                    type="button"
+                    onClick={() => {
+                      setFormData(c);
+                      initialSnapshotRef.current = c;
+                      if (onLiveUpdate) onLiveUpdate(c);
+                      if (onSelectContract) onSelectContract(c);
+                    }}
+                    className={`px-2.5 py-1 rounded-md text-xs font-mono transition-all flex items-center gap-1.5 cursor-pointer ${
+                      isCurrent
+                        ? 'bg-emerald-600 text-white font-bold shadow-xs'
+                        : 'bg-white dark:bg-[#131923] text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-[#283548] hover:border-emerald-500'
+                    }`}
+                  >
+                    <span>{c.phaseName || c.contractNumber || 'Fase'}</span>
+                    <span className="text-[10px] opacity-75">
+                      ({formatDateBR(c.startDate)} {c.endDate ? `a ${formatDateBR(c.endDate)}` : 'em diante'})
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {onCreatePhase && (
+              <button
+                type="button"
+                onClick={() => onCreatePhase(formData)}
+                className="px-2.5 py-1 text-xs rounded-md bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-400 border border-emerald-500/30 flex items-center gap-1 font-semibold transition-all cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>+ Adicionar Nova Fase</span>
+              </button>
+            )}
+          </div>
+        )}
+
         {/* Tab Navigation - Scrollable on mobile */}
         <div className="flex border-b border-slate-200 dark:border-[#283548] bg-slate-100/60 dark:bg-[#0c1017] px-3 sm:px-6 gap-1 sm:gap-2 pt-2 overflow-x-auto no-scrollbar">
           <button
@@ -158,7 +222,7 @@ export function ContractConfigModal({
             }`}
           >
             <Building2 className="w-3.5 h-3.5" />
-            <span>1. Empresa & Contrato</span>
+            <span>1. Empresa, Vigência & Fase</span>
           </button>
 
           <button
@@ -171,7 +235,7 @@ export function ContractConfigModal({
             }`}
           >
             <DollarSign className="w-3.5 h-3.5" />
-            <span>2. Tarifas Vigentes</span>
+            <span>2. Tarifas Vigentes desta Fase</span>
           </button>
 
           <button
@@ -190,9 +254,118 @@ export function ContractConfigModal({
 
         {/* Form Body */}
         <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-5">
-          {/* TAB 1: EMPRESA E CONTRATO */}
+          {/* TAB 1: EMPRESA, VIGÊNCIA E FASE */}
           {activeTab === 'geral' && (
             <div className="space-y-4 animate-in fade-in-50 duration-150">
+              {/* BLOCO DE VIGÊNCIA DO CONTRATO (INÍCIO E FIM) */}
+              <div className="p-4 rounded-xl bg-emerald-50/70 dark:bg-[#0c1017] border border-emerald-500/30 space-y-3">
+                <div className="flex items-center justify-between">
+                  <div className="font-bold text-xs text-slate-900 dark:text-white flex items-center gap-2">
+                    <Calendar className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                    <span>Intervalo de Vigência Contratual (Início e Fim)</span>
+                  </div>
+                  <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 font-semibold">
+                    Filtra o Painel Automaticamente
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  {/* Fase / Denominação */}
+                  <div className="space-y-1">
+                    <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                      Identificação da Fase / Ciclo
+                    </label>
+                    <input
+                      type="text"
+                      value={formData.phaseName || ''}
+                      onChange={(e) =>
+                        updateFormData((prev) => ({ ...prev, phaseName: e.target.value }))
+                      }
+                      placeholder="Ex: Fase 1 (Até 03/07/2026)"
+                      className="w-full px-3 py-1.5 text-xs bg-white dark:bg-[#131923] border border-slate-300 dark:border-[#283548] rounded-lg text-slate-900 dark:text-white focus:outline-hidden focus:ring-1 focus:ring-emerald-500"
+                    />
+                  </div>
+
+                  {/* Data de Início */}
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between">
+                      <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                        Início da Vigência
+                      </label>
+                      <span className="text-[10px] font-mono font-bold text-emerald-600 dark:text-emerald-400">
+                        {formatDateBR(formData.startDate) || '01/01/2026'}
+                      </span>
+                    </div>
+                    <input
+                      type="date"
+                      required
+                      value={formatDateISO(formData.startDate)}
+                      onChange={(e) =>
+                        updateFormData((prev) => ({
+                          ...prev,
+                          startDate: formatDateBR(e.target.value) || e.target.value,
+                        }))
+                      }
+                      className="w-full px-3 py-1.5 text-xs font-mono bg-white dark:bg-[#131923] border border-slate-300 dark:border-[#283548] rounded-lg text-slate-900 dark:text-white focus:outline-hidden focus:ring-1 focus:ring-emerald-500"
+                    />
+                  </div>
+
+                  {/* Data de Término / Fim */}
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between">
+                      <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                        Término da Vigência
+                      </label>
+                      <label className="flex items-center gap-1 text-[10px] text-slate-500 dark:text-slate-400 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={!formData.endDate}
+                          onChange={(e) =>
+                            updateFormData((prev) => ({
+                              ...prev,
+                              endDate: e.target.checked ? '' : '31/12/2026',
+                            }))
+                          }
+                          className="rounded text-emerald-600 focus:ring-emerald-500 w-3 h-3 cursor-pointer"
+                        />
+                        <span>Vigente / Atual</span>
+                      </label>
+                    </div>
+                    <input
+                      type="date"
+                      disabled={!formData.endDate}
+                      value={formatDateISO(formData.endDate)}
+                      onChange={(e) =>
+                        updateFormData((prev) => ({
+                          ...prev,
+                          endDate: formatDateBR(e.target.value) || e.target.value,
+                        }))
+                      }
+                      className={`w-full px-3 py-1.5 text-xs font-mono bg-white dark:bg-[#131923] border border-slate-300 dark:border-[#283548] rounded-lg text-slate-900 dark:text-white focus:outline-hidden focus:ring-1 focus:ring-emerald-500 ${
+                        !formData.endDate
+                          ? 'opacity-50 cursor-not-allowed bg-slate-100 dark:bg-slate-800'
+                          : ''
+                      }`}
+                    />
+                  </div>
+                </div>
+
+                <div className="p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-[11px] text-emerald-800 dark:text-emerald-300 flex items-start gap-2">
+                  <Info className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+                  <span>
+                    <strong>Efeito Direto no Cockpit:</strong> Ao selecionar este contrato, o painel
+                    irá restringir a série da ANP, as competências do cálculo retroativo e os
+                    gatilhos estritamente ao período de{' '}
+                    <strong>{formatDateBR(formData.startDate) || '01/01/2026'}</strong> até{' '}
+                    <strong>
+                      {formData.endDate ? formatDateBR(formData.endDate) : 'Data Atual (Vigente)'}
+                    </strong>
+                    , garantindo conformidade e sem poluição visual com outras fases.
+                  </span>
+                </div>
+              </div>
+
+              {/* DADOS DA EMPRESA E CONTRATO */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 {/* Nome do Cliente */}
                 <div className="space-y-1.5">
@@ -226,7 +399,7 @@ export function ContractConfigModal({
                     placeholder="Ex: CT-2023/0488-REV4 (opcional)"
                     className="w-full px-3 py-2 text-sm font-mono bg-slate-50 dark:bg-[#0c1017] border border-slate-300 dark:border-[#283548] rounded-lg text-slate-900 dark:text-white focus:outline-hidden focus:ring-1 focus:ring-emerald-500"
                   />
-                  <p className="text-[11px] text-slate-500">Código oficial de registro jurídico do contrato (deixe em branco se não houver).</p>
+                  <p className="text-[11px] text-slate-500">Código oficial de registro jurídico do contrato.</p>
                 </div>
 
                 {/* Localização / Praça */}
@@ -277,6 +450,28 @@ export function ContractConfigModal({
                     <option value="Ativo & Operacional">Ativo & Operacional</option>
                     <option value="Em Revisão">Em Revisão</option>
                     <option value="Homologado">Homologado</option>
+                    <option value="Encerrado / Fase Concluída">Encerrado / Fase Concluída</option>
+                  </select>
+                </div>
+
+                {/* Praça ANP Padrão */}
+                <div className="space-y-1.5">
+                  <label className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                    <MapPin className="w-3.5 h-3.5 text-emerald-500" />
+                    Praça ANP Padrão do Contrato
+                  </label>
+                  <select
+                    value={formData.defaultAnpScope || 'MS'}
+                    onChange={(e) =>
+                      updateFormData((prev) => ({
+                        ...prev,
+                        defaultAnpScope: e.target.value as 'MS' | 'TRES_LAGOAS',
+                      }))
+                    }
+                    className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-[#0c1017] border border-slate-300 dark:border-[#283548] rounded-lg text-slate-900 dark:text-white focus:outline-hidden focus:ring-1 focus:ring-emerald-500"
+                  >
+                    <option value="MS">Mato Grosso do Sul - MS (Estado)</option>
+                    <option value="TRES_LAGOAS">Três Lagoas - MS (Município)</option>
                   </select>
                 </div>
 
@@ -304,8 +499,8 @@ export function ContractConfigModal({
               <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#0c1017] border border-slate-200 dark:border-[#283548] text-xs text-slate-600 dark:text-slate-400 flex items-start gap-2.5">
                 <Info className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />
                 <span>
-                  As tarifas abaixo são as bases acordadas no início do ciclo contratual ($R_0$).
-                  Ao disparar gatilho, elas são multiplicadas pelo fator homologado.
+                  As tarifas abaixo são as bases pactuadas para <strong>{formData.phaseName || 'esta fase'}</strong> ($R_0$).
+                  Em fases reajustadas (como pós-julho), insira as novas tarifas praticadas.
                 </span>
               </div>
 
@@ -344,7 +539,7 @@ export function ContractConfigModal({
 
                   <div className="space-y-1">
                     <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                      Tarifa Base Atual (R$/km)
+                      Tarifa Base da Fase (R$/km)
                     </label>
                     <div className="relative">
                       <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-xs font-mono text-slate-400">
@@ -448,7 +643,7 @@ export function ContractConfigModal({
 
                   <div className="space-y-1">
                     <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                      Tarifa Base Atual (R$/km)
+                      Tarifa Base da Fase (R$/km)
                     </label>
                     <div className="relative">
                       <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-xs font-mono text-slate-400">
@@ -523,7 +718,7 @@ export function ContractConfigModal({
                 {/* Preço Base Vigente P0 */}
                 <div className="space-y-1.5 p-3.5 rounded-xl bg-slate-50 dark:bg-[#0c1017] border border-slate-200 dark:border-[#283548]">
                   <label className="text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center justify-between">
-                    <span>Preço Base Vigente (P0)</span>
+                    <span>Preço Base Vigente desta Fase (P0)</span>
                     <span className="text-[10px] font-mono text-slate-500">R$/Litro</span>
                   </label>
                   <input
@@ -553,7 +748,7 @@ export function ContractConfigModal({
                 {/* Preço Apurado Atual P1 */}
                 <div className="space-y-1.5 p-3.5 rounded-xl bg-slate-50 dark:bg-[#0c1017] border border-slate-200 dark:border-[#283548]">
                   <label className="text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center justify-between">
-                    <span>Preço Apurado Atual (P1)</span>
+                    <span>Preço Apurado / Corte (P1)</span>
                     <span className="text-[10px] font-mono text-emerald-500">ANP Vigente</span>
                   </label>
                   <input
@@ -593,8 +788,8 @@ export function ContractConfigModal({
                   <div className="flex items-center gap-3 pt-1">
                     <input
                       type="range"
-                      min="0.03"
-                      max="0.15"
+                      min="0.01"
+                      max="0.25"
                       step="0.005"
                       value={formData.triggerThreshold}
                       onChange={(e) =>
@@ -608,8 +803,8 @@ export function ContractConfigModal({
                     <input
                       type="number"
                       step="0.1"
-                      min="3"
-                      max="20"
+                      min="0.5"
+                      max="30"
                       value={(formData.triggerThreshold * 100).toFixed(1)}
                       onChange={(e) =>
                         updateFormData((prev) => ({
@@ -622,7 +817,7 @@ export function ContractConfigModal({
                     <span className="text-xs font-mono text-slate-500">%</span>
                   </div>
                   <p className="text-[11px] text-slate-500 mt-1">
-                    Variação bruta mínima ($\Delta D$) necessária para acionar a repactuação extraordinária.
+                    Variação bruta mínima (ΔD) necessária para acionar a repactuação extraordinária.
                   </p>
                 </div>
 
@@ -630,7 +825,7 @@ export function ContractConfigModal({
                 <div className="space-y-1.5 p-3.5 rounded-xl bg-slate-50 dark:bg-[#0c1017] border border-slate-200 dark:border-[#283548]">
                   <div className="flex items-center justify-between">
                     <label className="text-xs font-bold text-slate-800 dark:text-slate-200">
-                      Peso do Combustível na Frota ($W_{'{diesel}'}$)
+                      Peso do Combustível na Frota (W diesel)
                     </label>
                     <span className="text-xs font-mono font-bold text-amber-600 dark:text-amber-400">
                       {(formData.dieselWeight * 100).toFixed(2)}%
@@ -671,49 +866,6 @@ export function ContractConfigModal({
                     Fração da planilha de custos que responde pelo consumo de combustível.
                   </p>
                 </div>
-
-                {/* Componentes Adicionais (Pneus, Lubrificantes, etc.) */}
-                <div className="sm:col-span-2 space-y-1.5 p-3.5 rounded-xl bg-slate-50 dark:bg-[#0c1017] border border-slate-200 dark:border-[#283548]">
-                  <div className="flex items-center justify-between">
-                    <label className="text-xs font-bold text-slate-800 dark:text-slate-200">
-                      Componentes Adicionais Acordados (Insumos/Aditivos)
-                    </label>
-                    <span className="text-xs font-mono font-bold text-slate-600 dark:text-slate-300">
-                      +{(formData.additionalComponents * 100).toFixed(2)}%
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-3 pt-1">
-                    <input
-                      type="range"
-                      min="0"
-                      max="0.03"
-                      step="0.0005"
-                      value={formData.additionalComponents}
-                      onChange={(e) =>
-                        updateFormData((prev) => ({
-                          ...prev,
-                          additionalComponents: parseFloat(e.target.value),
-                        }))
-                      }
-                      className="w-full accent-slate-500 cursor-pointer"
-                    />
-                    <input
-                      type="number"
-                      step="0.01"
-                      min="0"
-                      max="5"
-                      value={(formData.additionalComponents * 100).toFixed(2)}
-                      onChange={(e) =>
-                        updateFormData((prev) => ({
-                          ...prev,
-                          additionalComponents: (parseFloat(e.target.value) || 0) / 100,
-                        }))
-                      }
-                      className="w-16 px-2 py-1 text-xs font-mono text-center bg-white dark:bg-[#131923] border border-slate-300 dark:border-[#283548] rounded text-slate-900 dark:text-white"
-                    />
-                    <span className="text-xs font-mono text-slate-500">%</span>
-                  </div>
-                </div>
               </div>
 
               {/* Status Preview Card */}
@@ -753,7 +905,7 @@ export function ContractConfigModal({
               className="text-xs text-slate-500 hover:text-slate-800 dark:hover:text-slate-300 flex items-center gap-1.5 transition-colors cursor-pointer"
             >
               <RotateCcw className="w-3.5 h-3.5" />
-              <span>Restaurar Padrão do Contrato Atual</span>
+              <span>Restaurar Padrão desta Fase</span>
             </button>
 
             <div className="flex items-center gap-2.5 w-full sm:w-auto">

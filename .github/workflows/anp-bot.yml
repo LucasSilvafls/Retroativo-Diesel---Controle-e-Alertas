@@ -12,9 +12,10 @@ on:
       mode:
         description: 'Modo de Execução do Robô'
         required: true
-        default: 'latest'
+        default: 'sync-missing'
         type: choice
         options:
+          - sync-missing
           - latest
           - all-2026
           - status
@@ -54,7 +55,7 @@ jobs:
       - name: ⛽ Executar Robô Extrator Oficial ANP
         id: run_bot
         run: |
-          MODE="${{ inputs.mode || 'latest' }}"
+          MODE="${{ inputs.mode || 'sync-missing' }}"
           CMD="python bot/extract_anp.py --mode $MODE"
           
           if [ "${{ inputs.dry_run }}" = "true" ]; then

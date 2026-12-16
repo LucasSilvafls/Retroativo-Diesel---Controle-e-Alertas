@@ -3,6 +3,7 @@
 import React from 'react';
 import { SlidersHorizontal, RotateCcw } from 'lucide-react';
 import { ScenarioResult } from '@/lib/types';
+import { formatThresholdPct } from '@/lib/anpUtils';
 
 interface SensitivityMatrixProps {
   sliderValue: number;
@@ -11,6 +12,7 @@ interface SensitivityMatrixProps {
   officialP1: number;
   sensitivityList: ScenarioResult[];
   activeScenario: ScenarioResult;
+  triggerThreshold?: number;
 }
 
 export function SensitivityMatrix({
@@ -19,6 +21,7 @@ export function SensitivityMatrix({
   onResetOfficial,
   officialP1,
   sensitivityList,
+  triggerThreshold = 0.08,
 }: SensitivityMatrixProps) {
   return (
     <section className="bg-white dark:bg-[#131923] border border-slate-200 dark:border-[#283548] rounded-xl p-5 shadow-sm space-y-4 transition-colors">
@@ -72,11 +75,11 @@ export function SensitivityMatrix({
               <th className="py-2.5 px-3">Cenário</th>
               <th className="py-2.5 px-3">Preço P1 (R$/L)</th>
               <th className="py-2.5 px-3">Variação Bruta (ΔD)</th>
-              <th className="py-2.5 px-3">Ponderada (+0,65%)</th>
+              <th className="py-2.5 px-3">Variação Ponderada</th>
               <th className="py-2.5 px-3">Multiplicador</th>
               <th className="py-2.5 px-3">Tarifa Prancha</th>
               <th className="py-2.5 px-3">Tarifa Plataforma</th>
-              <th className="py-2.5 px-3 text-center">Gatilho (≥8%)</th>
+              <th className="py-2.5 px-3 text-center">Gatilho (≥{formatThresholdPct(triggerThreshold * 100)}%)</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-200 dark:divide-[#283548] text-xs font-mono-tabular">
@@ -84,7 +87,7 @@ export function SensitivityMatrix({
               const isCurrentActive = Math.abs(item.p1 - sliderValue) < 0.03;
               const grossColor =
                 item.deltaGross >= 0
-                  ? item.deltaGross >= 0.08
+                  ? item.deltaGross >= triggerThreshold
                     ? 'text-red-600 dark:text-red-400 font-bold'
                     : 'text-slate-700 dark:text-slate-200'
                   : 'text-emerald-600 dark:text-emerald-400';

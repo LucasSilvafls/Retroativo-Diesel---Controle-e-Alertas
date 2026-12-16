@@ -50,7 +50,7 @@ def comando_eldorado(args):
         peso_diesel=Decimal("0.3702"),
         tipo_gatilho=TipoGatilho.PONDERADO,
         percentual_gatilho=Decimal("8.00"),
-        componentes_adicionais_perc=Decimal("0.6500"),
+        componentes_adicionais_perc=Decimal("0.0000"),
         fator_customizado=Decimal("1.0872") if args.usar_fator_acordado else None,
         servicos=servicos
     )
@@ -65,8 +65,6 @@ def comando_eldorado(args):
     print(f"  * Variação Preço Diesel   : +R$ {resultado.delta_preco_absoluto:.2f} (+{resultado.variacao_diesel_bruta_perc:.2f}%)")
     print(f"  * Peso Contratual Diesel  : {resultado.peso_diesel_perc:.2f}%")
     print(f"  * Impacto Diesel Puro     : +{resultado.impacto_diesel_puro_perc:.4f}%")
-    if resultado.componentes_adicionais_perc > Decimal("0"):
-        print(f"  * Componentes Adicionais  : +{resultado.componentes_adicionais_perc:.4f}% (Arla 32 / Lubrificantes)")
     print(f"  * Variação Total Ponderada: +{resultado.variacao_total_ponderada_perc:.4f}%")
     print(f"  * Fator Multiplicador     : {resultado.fator_atualizacao:.4f}{' (Acordado em contrato)' if resultado.fator_sobrescrito else ''}")
     print(f"  * Gatilho ({resultado.tipo_gatilho.value})      : {resultado.percentual_gatilho:.2f}%")
@@ -134,7 +132,7 @@ def comando_simular(args):
     print("\n--- RESULTADO DA SIMULAÇÃO ---")
     print(f"P0: R$ {res.preco_base_p0:.4f} | P1: R$ {res.preco_apurado_p1:.4f} | Delta: R$ {res.delta_preco_absoluto:.4f}")
     print(f"Variação Bruta: {res.variacao_diesel_bruta_perc:.4f}% | Peso: {res.peso_diesel_perc:.2f}%")
-    print(f"Impacto Diesel Puro: {res.impacto_diesel_puro_perc:.4f}% | Adicionais: {res.componentes_adicionais_perc:.4f}%")
+    print(f"Impacto Diesel Puro: {res.impacto_diesel_puro_perc:.4f}%")
     print(f"Variação Total: {res.variacao_total_ponderada_perc:.4f}% | Fator: {res.fator_atualizacao:.4f}")
     print(f"Regra Gatilho: {res.tipo_gatilho.value} (Limite: {res.percentual_gatilho:.2f}%)")
     print(f"Status: {res.status_gatilho.value} | Gatilho Atingido: {res.gatilho_disparado}")

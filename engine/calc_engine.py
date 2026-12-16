@@ -62,7 +62,7 @@ class CalcEngine:
         Fórmulas:
           1. Delta D % = ((P1 - P0) / P0) * 100
           2. Impacto Diesel Puro % = Delta D % * Peso Diesel
-          3. Variação Total Ponderada % = Impacto Diesel Puro % + Componentes Adicionais %
+          3. Variação Total Ponderada % = Impacto Diesel Puro %
           4. Fator = 1 + (Variação Total Ponderada % / 100)
           5. Tarifa Reajustada = Tarifa Vigente * Fator
         """
@@ -85,9 +85,9 @@ class CalcEngine:
         impacto_diesel_raw = (variacao_bruta_raw * peso_diesel)
         impacto_diesel_puro_perc = quantize_half_up(impacto_diesel_raw, CASAS_PERCENTUAIS)
 
-        # 3. Variação Total Ponderada (inclui resíduos pactuados, ex: Arla/Lubrificantes +0.65%)
-        variacao_total_raw = impacto_diesel_raw + componentes_adicionais
-        variacao_total_ponderada_perc = quantize_half_up(variacao_total_raw, CASAS_PERCENTUAIS)
+        # 3. Variação Total Ponderada (sem componentes adicionais)
+        variacao_total_raw = impacto_diesel_raw
+        variacao_total_ponderada_perc = impacto_diesel_puro_perc
 
         # 4. Fator Multiplicador
         if params.fator_customizado is not None and to_decimal(params.fator_customizado) > Decimal("0"):
@@ -151,7 +151,7 @@ class CalcEngine:
             variacao_diesel_bruta_perc=variacao_bruta_perc,
             peso_diesel_perc=quantize_half_up(peso_diesel * Decimal("100"), Decimal("0.01")),
             impacto_diesel_puro_perc=impacto_diesel_puro_perc,
-            componentes_adicionais_perc=quantize_half_up(componentes_adicionais, CASAS_PERCENTUAIS),
+            componentes_adicionais_perc=Decimal("0.0000"),
             variacao_total_ponderada_perc=variacao_total_ponderada_perc,
             fator_atualizacao=fator_atualizacao,
             fator_sobrescrito=fator_sobrescrito,
@@ -241,16 +241,6 @@ class CalcEngine:
             }
         ]
 
-        if resultado.componentes_adicionais_perc > Decimal("0"):
-            quadro_parametros.append({
-                "componente": "Adicionais Operacionais (Arla 32 / Lubrificantes)",
-                "peso_contratual": 0.0,
-                "periodo_apuracao": "Contratual Acordado",
-                "total_variacao": float(resultado.componentes_adicionais_perc) / 100,
-                "peso_fp": 1.0,
-                "percentual_sobre_precos": float(resultado.componentes_adicionais_perc) / 100
-            })
-
         memoria_doc = {
             "titulo": f"Memória de Cálculo - Atualização de Preços ({contrato_info.get('cliente_nome', 'Eldorado Brasil')})",
             "documento_numero": f"MC-{emissao.strftime('%Y%m')}-{contrato_info.get('codigo_contrato', 'CAS-ELD')}",
@@ -262,7 +252,7 @@ class CalcEngine:
                 "objeto": contrato_info.get("objeto", "Transporte e Logística Florestal Rodoviária")
             },
             "formula_parametrica": {
-                "equacao_explicativa": "Fator = 1 + (Var_Combustivel * Peso_Diesel) + Componentes_Auxiliares",
+                "equacao_explicativa": "Fator = 1 + (Var_Combustivel * Peso_Diesel)",
                 "peso_diesel": float(resultado.peso_diesel_perc) / 100,
                 "p0_data_base": contrato_info.get("data_base_p0", "2025-06-30"),
                 "p0_valor": float(resultado.preco_base_p0),
@@ -270,7 +260,7 @@ class CalcEngine:
                 "p1_valor": float(resultado.preco_apurado_p1),
                 "variacao_bruta_diesel_perc": float(resultado.variacao_diesel_bruta_perc),
                 "impacto_ponderado_diesel_perc": float(resultado.impacto_diesel_puro_perc),
-                "componentes_adicionais_perc": float(resultado.componentes_adicionais_perc),
+                "componentes_adicionais_perc": 0.0,
                 "soma_variacao_ponderada_perc": float(resultado.variacao_total_ponderada_perc),
                 "fator_atualizacao_final": float(resultado.fator_atualizacao),
                 "fator_sobrescrito": resultado.fator_sobrescrito

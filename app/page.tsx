@@ -17,6 +17,7 @@ import {
   HomologationRecord,
   RetroactiveSimulation,
   AnpPriceRecord,
+  AnpScope,
 } from '@/lib/types';
 import { Header } from '@/components/Header';
 import { ContractBanner } from '@/components/ContractBanner';
@@ -31,15 +32,25 @@ import { PrintDossier } from '@/components/PrintDossier';
 import { AnpChart } from '@/components/AnpChart';
 import { AnpHistoryTable } from '@/components/AnpHistoryTable';
 import { ClientContractSwitcher } from '@/components/ClientContractSwitcher';
-import { INITIAL_ANP_HISTORY } from '@/lib/anpHistoryData';
+import { AnpScopeSwitcher } from '@/components/AnpScopeSwitcher';
+import {
+  INITIAL_ANP_HISTORY,
+  INITIAL_ANP_HISTORY_MS,
+  INITIAL_ANP_HISTORY_TRES_LAGOAS,
+  ALL_INITIAL_ANP_HISTORY,
+  getAnpHistoryByScope,
+} from '@/lib/anpHistoryData';
 import { ENTERPRISE_CONTRACTS } from '@/lib/contractsData';
 import { exportContractToExcel } from '@/lib/excelExport';
-import { getTriggerMonthsFromAnp, buildSyncedRetroEntries } from '@/lib/anpUtils';
+import { getTriggerMonthsFromAnp, buildSyncedRetroEntries, parseFlexibleDate, formatDateBR, mergeAndSortAnpRecords, formatThresholdPct, filterAnpByContractRange } from '@/lib/anpUtils';
+import { mapSupabaseRowToAnpRecord, SupabaseAnpRow } from '@/lib/anpServerUtils';
+import { isSameContract, getContractUniqueKey } from '@/lib/contractUtils';
 import {
   STORAGE_KEYS,
   getStoredItem,
   setStoredItem,
   mergeContractsWithDefaults,
+  sanitizeStoredAnpData,
 } from '@/lib/storage';
 
 const INITIAL_CONFIG: ContractConfig = ENTERPRISE_CONTRACTS[0];
@@ -47,7 +58,9 @@ const INITIAL_CONFIG: ContractConfig = ENTERPRISE_CONTRACTS[0];
 const INITIAL_TRIGGER_MONTHS = getTriggerMonthsFromAnp(
   INITIAL_ANP_HISTORY,
   INITIAL_CONFIG.baseP0,
-  INITIAL_CONFIG.triggerThreshold
+  INITIAL_CONFIG.triggerThreshold,
+  INITIAL_CONFIG.startDate,
+  INITIAL_CONFIG.endDate
 );
 
 const INITIAL_RETRO_ENTRIES: RetroactiveSimulation[] = buildSyncedRetroEntries(INITIAL_TRIGGER_MONTHS);
@@ -76,6 +89,9 @@ export default function ReajusteTarifarioPage() {
   const [theme, setTheme] = useState<'dark' | 'light'>('dark');
   const [contracts, setContracts] = useState<ContractConfig[]>(ENTERPRISE_CONTRACTS);
   const [config, setConfig] = useState<ContractConfig>(INITIAL_CONFIG);
+  const [anpScope, setAnpScope] = useState<AnpScope>(
+    INITIAL_CONFIG.defaultAnpScope || 'TRES_LAGOAS'
+  );
   const [sliderP1, setSliderP1] = useState<number>(INITIAL_CONFIG.currentP1);
   const [isRefreshingAnp, setIsRefreshingAnp] = useState(false);
   const [isHomologationModalOpen, setIsHomologationModalOpen] = useState(false);
@@ -85,8 +101,8 @@ export default function ReajusteTarifarioPage() {
   const [retroEntries, setRetroEntries] = useState<RetroactiveSimulation[]>(INITIAL_RETRO_ENTRIES);
   const [homologationRecords, setHomologationRecords] =
     useState<HomologationRecord[]>(INITIAL_AUDIT_LOG);
-  const [anpData, setAnpData] = useState<AnpPriceRecord[]>(INITIAL_ANP_HISTORY);
-  const [selectedAnpId, setSelectedAnpId] = useState<string | undefined>('anp-2026-w44');
+  const [anpData, setAnpData] = useState<AnpPriceRecord[]>(ALL_INITIAL_ANP_HISTORY);
+  const [selectedAnpId, setSelectedAnpId] = useState<string | undefined>('anp-tl-2026-w44');
   const [isHydrated, setIsHydrated] = useState(false);
   const [retroEntriesByContract, setRetroEntriesByContract] = useState<
     Record<string, RetroactiveSimulation[]>
@@ -99,13 +115,15 @@ export default function ReajusteTarifarioPage() {
       const storedTheme = getStoredItem<'dark' | 'light'>(STORAGE_KEYS.THEME, 'dark');
       setTheme(storedTheme);
 
-      // 2. Contracts (merged with defaults)
+      // 2. Contracts (merged with defaults and sanitized against corrupted duplicates)
       const storedContracts = getStoredItem<ContractConfig[]>(
         STORAGE_KEYS.CONTRACTS,
         ENTERPRISE_CONTRACTS
       );
       const mergedContracts = mergeContractsWithDefaults(storedContracts);
       setContracts(mergedContracts);
+      // Persiste a lista limpa e desduplicada para corrigir o localStorage
+      setStoredItem(STORAGE_KEYS.CONTRACTS, mergedContracts);
 
       // 3. Active Contract
       const storedActiveId = getStoredItem<string>(
@@ -118,6 +136,13 @@ export default function ReajusteTarifarioPage() {
         INITIAL_CONFIG;
       setConfig(activeContract);
 
+      // 3.1 ANP Scope (Praça de Referência)
+      const storedScope = getStoredItem<AnpScope>(
+        STORAGE_KEYS.ANP_SCOPE,
+        activeContract.defaultAnpScope || 'TRES_LAGOAS'
+      );
+      setAnpScope(storedScope);
+
       // 4. Slider P1
       const storedSliderP1 = getStoredItem<number>(
         STORAGE_KEYS.SLIDER_P1,
@@ -125,12 +150,41 @@ export default function ReajusteTarifarioPage() {
       );
       setSliderP1(storedSliderP1);
 
-      // 5. ANP History Data
+      // 5. ANP History Data (Sanitizado com autocura para garantir ambas as praças MS e Três Lagoas)
       const storedAnp = getStoredItem<AnpPriceRecord[]>(
         STORAGE_KEYS.ANP_DATA,
-        INITIAL_ANP_HISTORY
+        ALL_INITIAL_ANP_HISTORY
       );
-      setAnpData(storedAnp);
+      const sanitizedAnp = mergeAndSortAnpRecords(
+        sanitizeStoredAnpData(storedAnp),
+        ALL_INITIAL_ANP_HISTORY
+      );
+      setAnpData(sanitizedAnp);
+      setStoredItem(STORAGE_KEYS.ANP_DATA, sanitizedAnp);
+
+      // 5.1 Hidratação assíncrona real do Supabase (garante todas as semanas já salvas no banco)
+      fetch('/api/anp-history', { cache: 'no-store' })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((payload) => {
+          if (!payload?.success || !Array.isArray(payload.records) || payload.records.length === 0) {
+            return;
+          }
+          const dbMapped = (payload.records as SupabaseAnpRow[]).map((row) =>
+            mapSupabaseRowToAnpRecord(
+              row,
+              activeContract.baseP0,
+              activeContract.triggerThreshold
+            )
+          );
+          setAnpData((prev) => {
+            const merged = mergeAndSortAnpRecords(dbMapped, prev);
+            setStoredItem(STORAGE_KEYS.ANP_DATA, merged);
+            return merged;
+          });
+        })
+        .catch((err) => {
+          console.warn('Não foi possível carregar histórico ANP do Supabase (usando cache local):', err);
+        });
 
       // 6. Homologation Records
       const storedHomologations = getStoredItem<HomologationRecord[]>(
@@ -151,9 +205,11 @@ export default function ReajusteTarifarioPage() {
       const savedEntries = storedRetroMap[contractKey];
 
       const initialTriggers = getTriggerMonthsFromAnp(
-        storedAnp,
+        sanitizedAnp,
         activeContract.baseP0,
-        activeContract.triggerThreshold
+        activeContract.triggerThreshold,
+        activeContract.startDate,
+        activeContract.endDate
       );
 
       if (savedEntries && savedEntries.length > 0) {
@@ -190,12 +246,91 @@ export default function ReajusteTarifarioPage() {
     setTimeout(() => setToastMessage(null), 3500);
   }, []);
 
+  // Preços de referência apurados para cada praça oficial
+  const priceMS = useMemo(() => {
+    const list = getAnpHistoryByScope('MS', anpData);
+    return list[0]?.dieselS10Price ?? 7.36;
+  }, [anpData]);
+
+  const priceTresLagoas = useMemo(() => {
+    const list = getAnpHistoryByScope('TRES_LAGOAS', anpData);
+    return list[0]?.dieselS10Price ?? 7.38;
+  }, [anpData]);
+
+  // Dataset reativo delimitado pelo escopo geográfico selecionado
+  const scopedAnpData = useMemo(() => {
+    return getAnpHistoryByScope(anpScope, anpData);
+  }, [anpScope, anpData]);
+
+  // Alternância de escopo com atualização em cascata de P1, gatilhos e simulações
+  const handleSelectAnpScope = useCallback(
+    (newScope: AnpScope) => {
+      setAnpScope(newScope);
+      setStoredItem(STORAGE_KEYS.ANP_SCOPE, newScope);
+
+      const historyForScope = getAnpHistoryByScope(newScope, anpData);
+      const latestRec = historyForScope[0];
+      const newPrice = latestRec
+        ? latestRec.dieselS10Price
+        : newScope === 'TRES_LAGOAS'
+        ? 7.38
+        : 7.36;
+      const praçaLabel =
+        newScope === 'TRES_LAGOAS' ? 'Três Lagoas (Município)' : 'Mato Grosso do Sul (Estado)';
+      const postosLabel = newScope === 'TRES_LAGOAS' ? '8 Postos' : '33 Postos';
+
+      const updatedConfig: ContractConfig = {
+        ...config,
+        currentP1: newPrice,
+        anpSource: `ANP ${praçaLabel} Oficial 2026 (${postosLabel})`,
+      };
+      setConfig(updatedConfig);
+      setStoredItem(STORAGE_KEYS.ACTIVE_CONFIG, updatedConfig);
+      setContracts((prev) => {
+        const next = prev.map((c) =>
+          isSameContract(c, updatedConfig) ? updatedConfig : c
+        );
+        setStoredItem(STORAGE_KEYS.CONTRACTS, next);
+        return next;
+      });
+
+      setSliderP1(newPrice);
+      setStoredItem(STORAGE_KEYS.SLIDER_P1, newPrice);
+
+      if (latestRec) {
+        setSelectedAnpId(latestRec.id);
+      }
+
+      const newTriggers = getTriggerMonthsFromAnp(
+        historyForScope,
+        config.baseP0,
+        config.triggerThreshold,
+        config.startDate,
+        config.endDate
+      );
+      const updatedRetro = buildSyncedRetroEntries(newTriggers, retroEntries);
+      setRetroEntries(updatedRetro);
+
+      const contractKey = config.id || getContractUniqueKey(config);
+      setRetroEntriesByContract((prev) => {
+        const next = { ...prev, [contractKey]: updatedRetro };
+        setStoredItem(STORAGE_KEYS.RETRO_ENTRIES_BY_CONTRACT, next);
+        return next;
+      });
+
+      showToast(
+        `Praça ANP alterada para: ${praçaLabel} · Preço Oficial P1: R$ ${newPrice.toFixed(2)}/L.`
+      );
+    },
+    [anpData, config, retroEntries, showToast]
+  );
+
   // Compute scenario helper
   const computeScenario = useCallback(
     (p1Val: number, label = ''): ScenarioResult => {
       const deltaGross = (p1Val - config.baseP0) / config.baseP0;
       const deltaWeighted = deltaGross * config.dieselWeight;
-      const deltaApproved = deltaWeighted + config.additionalComponents;
+      const deltaApproved = deltaWeighted;
       const multiplier = Number((1 + deltaApproved).toFixed(4));
       const ratePrancha = Number((config.tariffs.prancha.baseRate * multiplier).toFixed(2));
       const ratePlataforma = Number(
@@ -237,31 +372,37 @@ export default function ReajusteTarifarioPage() {
     return computeScenario(config.currentP1, currentDeltaLabel);
   }, [computeScenario, config.baseP0, config.currentP1]);
 
-  // Sensitivity list table
+  // Sensitivity list table (dinamicamente alinhada ao limiar contratual da fase ativa)
   const sensitivityList = useMemo(() => {
     const currentDeltaPct =
       config.baseP0 > 0 ? (config.currentP1 - config.baseP0) / config.baseP0 : 0.218121;
     const currentDeltaLabel = `${currentDeltaPct >= 0 ? '+' : ''}${(currentDeltaPct * 100).toFixed(2)}% (Real Atual)`;
+    const threshold = config.triggerThreshold;
+    const thresholdLabel = `+${formatThresholdPct(threshold * 100)}% (Limiar)`;
 
-    const variations = [
+    const baseVariations = [
       { label: '-10%', pct: -0.1 },
       { label: '-5%', pct: -0.05 },
       { label: '0% (Base)', pct: 0.0 },
       { label: '+5%', pct: 0.05 },
-      { label: '+8% (Limiar)', pct: 0.08 },
       { label: '+10%', pct: 0.1 },
       { label: '+15%', pct: 0.15 },
       { label: '+20%', pct: 0.2 },
-      { label: currentDeltaLabel, pct: currentDeltaPct },
       { label: '+25%', pct: 0.25 },
       { label: '+30%', pct: 0.3 },
-    ];
+    ].filter((v) => Math.abs(v.pct - threshold) > 0.0005);
+
+    const variations = [
+      ...baseVariations,
+      { label: thresholdLabel, pct: threshold },
+      { label: currentDeltaLabel, pct: currentDeltaPct },
+    ].sort((a, b) => a.pct - b.pct);
 
     return variations.map((item) => {
       const simulatedP1 = Number((config.baseP0 * (1 + item.pct)).toFixed(2));
       return computeScenario(simulatedP1, item.label);
     });
-  }, [computeScenario, config.baseP0, config.currentP1]);
+  }, [computeScenario, config.baseP0, config.currentP1, config.triggerThreshold]);
 
   // Totals for retroactive calculations
   const totalsRetro = useMemo(() => {
@@ -280,57 +421,66 @@ export default function ReajusteTarifarioPage() {
     };
   }, [retroEntries, activeScenario]);
 
-  // Sincronização Real com o Portal Oficial da ANP via API Route
+  // Sincronização Real com o Portal Oficial da ANP via API Route (Suporte Dual: MS e Três Lagoas)
   const handleRefreshAnp = useCallback(async () => {
     setIsRefreshingAnp(true);
     try {
       const res = await fetch('/api/sync-anp', { method: 'POST' });
       const data = await res.json();
 
-      if (data.success && data.record) {
-        const rec = data.record;
-        const newPrice = Number(rec.preco_medio_revenda);
-        const dataFimFormatada = rec.data_fim_semana
-          ? `${rec.data_fim_semana.slice(8, 10)}/${rec.data_fim_semana.slice(5, 7)}/${rec.data_fim_semana.slice(0, 4)}`
+      if (data.success) {
+        const recMS = data.recordMS || data.record;
+        const recTL = data.recordTresLagoas;
+
+        const dataFimFormatada = recMS.data_fim_semana
+          ? `${recMS.data_fim_semana.slice(8, 10)}/${recMS.data_fim_semana.slice(5, 7)}/${recMS.data_fim_semana.slice(0, 4)}`
           : '2026';
 
+        const rawIncoming: SupabaseAnpRow[] =
+          Array.isArray(data.allRecords) && data.allRecords.length > 0
+            ? data.allRecords
+            : Array.isArray(data.syncedRecords) && data.syncedRecords.length > 0
+            ? data.syncedRecords
+            : [recMS, recTL].filter(Boolean);
+
+        const mappedIncoming = rawIncoming.map((row) =>
+          mapSupabaseRowToAnpRecord(row, config.baseP0, config.triggerThreshold)
+        );
+
+        const activeRec = anpScope === 'TRES_LAGOAS' ? (recTL || recMS) : recMS;
+        const activePrice = Number(activeRec.preco_medio_revenda);
+
         // Atualizar configuração do contrato em tempo real
-        setConfig((prev) => ({
-          ...prev,
-          currentP1: newPrice,
+        const updatedConfig: ContractConfig = {
+          ...config,
+          currentP1: activePrice,
           currentDate: dataFimFormatada,
-          anpSource: `ANP MS Oficial (${rec.postos_pesquisados} Postos)`,
-        }));
-
-        setSliderP1(newPrice);
-
-        // Atualizar ou inserir no topo do histórico
-        const delta = ((newPrice - config.baseP0) / config.baseP0) * 100;
-        const newAnpItem: AnpPriceRecord = {
-          id: `anp-live-${rec.data_inicio_semana}`,
-          period: `${rec.data_inicio_semana.slice(8, 10)}/${rec.data_inicio_semana.slice(5, 7)} a ${dataFimFormatada}`,
-          year: 2026,
-          month: Number(rec.data_fim_semana?.slice(5, 7)) || 10,
-          region: 'Mato Grosso do Sul (MS)',
-          subRegion: `Pesquisa Oficial ANP - ${rec.postos_pesquisados} Postos`,
-          dieselS10Price: newPrice,
-          minPrice: Number(rec.preco_minimo) || newPrice,
-          maxPrice: Number(rec.preco_maximo) || newPrice,
-          contractBaseP0: config.baseP0,
-          deltaPercent: Number(delta.toFixed(2)),
-          triggerFired: delta >= config.triggerThreshold * 100,
-          notes: `Sincronizado via Portal Oficial ANP (${rec.postos_pesquisados} postos)`,
-          sourceSheet: rec.fonte_url?.split('/')?.pop() || 'resumo_semanal_lpc.xlsx',
+          anpSource: `ANP ${anpScope === 'TRES_LAGOAS' ? 'Três Lagoas' : 'MS'} Oficial (${activeRec.postos_pesquisados || (anpScope === 'TRES_LAGOAS' ? 8 : 33)} Postos)`,
         };
+        setConfig(updatedConfig);
+        setStoredItem(STORAGE_KEYS.ACTIVE_CONFIG, updatedConfig);
+        setContracts((prev) => {
+          const next = prev.map((c) =>
+            isSameContract(c, updatedConfig) ? updatedConfig : c
+          );
+          setStoredItem(STORAGE_KEYS.CONTRACTS, next);
+          return next;
+        });
 
+        setSliderP1(activePrice);
+        setStoredItem(STORAGE_KEYS.SLIDER_P1, activePrice);
+
+        // Atualizar histórico com TODAS as semanas sincronizadas/recuperadas, desduplicadas e ordenadas
         setAnpData((prev) => {
-          const filtered = prev.filter((p) => !p.period.includes(dataFimFormatada));
-          const next = [newAnpItem, ...filtered];
+          const next = mergeAndSortAnpRecords(mappedIncoming, prev);
           setStoredItem(STORAGE_KEYS.ANP_DATA, next);
           return next;
         });
 
-        showToast(data.message || `Sincronizado com sucesso: R$ ${newPrice.toFixed(2)}/L`);
+        showToast(
+          data.message ||
+            `Sincronizado com sucesso: MS: R$ ${Number(recMS.preco_medio_revenda).toFixed(2)}/L | Três Lagoas: R$ ${Number(recTL?.preco_medio_revenda || activePrice).toFixed(2)}/L.`
+        );
       } else {
         showToast(`Erro na sincronização: ${data.error || 'Falha desconhecida'}`);
       }
@@ -339,14 +489,17 @@ export default function ReajusteTarifarioPage() {
     } finally {
       setIsRefreshingAnp(false);
     }
-  }, [config.baseP0, config.triggerThreshold, showToast]);
+  }, [config.baseP0, config.triggerThreshold, anpScope, showToast]);
 
-  // Reset slider to official P1
+  // Reset slider to official P1 of the active scope
   const handleResetOfficial = useCallback(() => {
-    setSliderP1(config.currentP1);
-    setStoredItem(STORAGE_KEYS.SLIDER_P1, config.currentP1);
-    showToast(`Parâmetro P1 restaurado para o apurado oficial: R$ ${config.currentP1.toFixed(2)}/L.`);
-  }, [config.currentP1, showToast]);
+    const officialPrice = anpScope === 'TRES_LAGOAS' ? priceTresLagoas : priceMS;
+    setSliderP1(officialPrice);
+    setStoredItem(STORAGE_KEYS.SLIDER_P1, officialPrice);
+    showToast(
+      `Parâmetro P1 restaurado para o apurado oficial (${anpScope === 'TRES_LAGOAS' ? 'Três Lagoas' : 'MS'}): R$ ${officialPrice.toFixed(2)}/L.`
+    );
+  }, [anpScope, priceTresLagoas, priceMS, showToast]);
 
   // Handle slider changes
   const handleSliderChange = useCallback((val: number) => {
@@ -354,19 +507,23 @@ export default function ReajusteTarifarioPage() {
     setStoredItem(STORAGE_KEYS.SLIDER_P1, val);
   }, []);
 
-  // Export to Excel (with all 4 sheets including ANP history)
-  const handleExportExcel = useCallback(() => {
-    exportContractToExcel(
-      config,
-      activeScenario,
-      sensitivityList,
-      retroEntries,
-      totalsRetro,
-      anpData
-    );
-    showToast(
-      'Planilha Excel (.xlsx) gerada com sucesso com abas de Memória, Sensibilidade, Retroativo e Histórico ANP.'
-    );
+  // Export to Excel (Multi-abas: Histórico e Variações, Base ANP 2026 e Histórico Oficial LPC)
+  const handleExportExcel = useCallback(async () => {
+    try {
+      await exportContractToExcel(
+        config,
+        activeScenario,
+        sensitivityList,
+        retroEntries,
+        totalsRetro,
+        anpData
+      );
+      showToast(
+        'Planilha Excel (.xlsx) exportada com sucesso: Histórico, Variações e Base ANP 2026 com Gráficos Nativos.'
+      );
+    } catch (err: any) {
+      showToast('Erro ao exportar planilha ANP: ' + (err?.message || err));
+    }
   }, [config, activeScenario, sensitivityList, retroEntries, totalsRetro, anpData, showToast]);
 
   // Handle ANP Record Selection to load price into memory
@@ -446,15 +603,9 @@ export default function ReajusteTarifarioPage() {
       setStoredItem(STORAGE_KEYS.ACTIVE_CONFIG, updatedConfig);
 
       setContracts((prev) => {
-        const next = prev.map((c) => {
-          const isMatch =
-            (c.id && updatedConfig.id && c.id === updatedConfig.id) ||
-            (c.contractNumber &&
-              updatedConfig.contractNumber &&
-              c.contractNumber === updatedConfig.contractNumber) ||
-            c.client === updatedConfig.client;
-          return isMatch ? updatedConfig : c;
-        });
+        const next = prev.map((c) =>
+          isSameContract(c, updatedConfig) ? updatedConfig : c
+        );
         setStoredItem(STORAGE_KEYS.CONTRACTS, next);
         return next;
       });
@@ -474,7 +625,9 @@ export default function ReajusteTarifarioPage() {
     const initialTriggers = getTriggerMonthsFromAnp(
       anpData,
       INITIAL_CONFIG.baseP0,
-      INITIAL_CONFIG.triggerThreshold
+      INITIAL_CONFIG.triggerThreshold,
+      INITIAL_CONFIG.startDate,
+      INITIAL_CONFIG.endDate
     );
     const synced = buildSyncedRetroEntries(initialTriggers);
     setRetroEntries(synced);
@@ -497,8 +650,8 @@ export default function ReajusteTarifarioPage() {
   // Handle switching enterprise contract
   const handleSelectContract = useCallback(
     (newContract: ContractConfig) => {
-      const prevKey = config.id || config.contractNumber || config.client;
-      const nextKey = newContract.id || newContract.contractNumber || newContract.client;
+      const prevKey = config.id || getContractUniqueKey(config);
+      const nextKey = newContract.id || getContractUniqueKey(newContract);
 
       const updatedRetroMap = {
         ...retroEntriesByContract,
@@ -508,10 +661,20 @@ export default function ReajusteTarifarioPage() {
       setConfig(newContract);
       setSliderP1(newContract.currentP1);
 
+      // Atualiza praça padrão se o contrato tiver preferência definida
+      const targetScope = newContract.defaultAnpScope || anpScope;
+      if (newContract.defaultAnpScope && newContract.defaultAnpScope !== anpScope) {
+        setAnpScope(newContract.defaultAnpScope);
+        setStoredItem(STORAGE_KEYS.ANP_SCOPE, newContract.defaultAnpScope);
+      }
+
+      const historyForContract = getAnpHistoryByScope(targetScope, anpData);
       const newTriggerMonths = getTriggerMonthsFromAnp(
-        anpData,
+        historyForContract,
         newContract.baseP0,
-        newContract.triggerThreshold
+        newContract.triggerThreshold,
+        newContract.startDate,
+        newContract.endDate
       );
 
       const targetRetro =
@@ -528,16 +691,22 @@ export default function ReajusteTarifarioPage() {
       setStoredItem(STORAGE_KEYS.RETRO_ENTRIES_BY_CONTRACT, updatedRetroMap);
 
       showToast(
-        `Contrato alterado para ${newContract.client}${newContract.contractNumber ? ` (${newContract.contractNumber})` : ''}. Base P0: R$ ${newContract.baseP0.toFixed(2)}/L.`
+        `Contrato alterado para ${newContract.client} - ${newContract.phaseName || newContract.contractNumber}. Base P0: R$ ${newContract.baseP0.toFixed(2)}/L.`
       );
     },
-    [config, retroEntries, retroEntriesByContract, anpData, showToast]
+    [config, retroEntries, retroEntriesByContract, anpData, anpScope, showToast]
   );
 
-  // Meses com gatilho detectados pelo sistema (ordenados cronologicamente)
+  // Meses com gatilho detectados pelo sistema na praça ativa (ordenados cronologicamente e filtrados pelo intervalo do contrato)
   const triggerMonths = useMemo(() => {
-    return getTriggerMonthsFromAnp(anpData, config.baseP0, config.triggerThreshold);
-  }, [anpData, config.baseP0, config.triggerThreshold]);
+    return getTriggerMonthsFromAnp(
+      scopedAnpData,
+      config.baseP0,
+      config.triggerThreshold,
+      config.startDate,
+      config.endDate
+    );
+  }, [scopedAnpData, config.baseP0, config.triggerThreshold, config.startDate, config.endDate]);
 
   const triggerMonthsLabel = useMemo(() => {
     if (triggerMonths.length === 0) return '';
@@ -546,16 +715,36 @@ export default function ReajusteTarifarioPage() {
   }, [triggerMonths]);
 
   const peakAnpRecord = useMemo(() => {
-    if (anpData.length === 0) return null;
-    return [...anpData].sort((a, b) => b.deltaPercent - a.deltaPercent)[0];
-  }, [anpData]);
+    if (scopedAnpData.length === 0) return null;
+    const rangeFiltered = filterAnpByContractRange(
+      scopedAnpData,
+      config.startDate,
+      config.endDate
+    );
+    const source = rangeFiltered.length > 0 ? rangeFiltered : scopedAnpData;
+    const enriched = source.map((r) => ({
+      ...r,
+      deltaPercent:
+        config.baseP0 > 0 ? Number((((r.dieselS10Price - config.baseP0) / config.baseP0) * 100).toFixed(2)) : r.deltaPercent,
+    }));
+    return enriched.sort((a, b) => b.deltaPercent - a.deltaPercent)[0];
+  }, [scopedAnpData, config.baseP0, config.startDate, config.endDate]);
 
-  // Sincronizar competências do retroativo diretamente com os meses apontados com gatilho
+  // Meses com gatilho no ano completo de 2026 (série integral sem recorte de vigência)
+  const allYearTriggerMonths = useMemo(() => {
+    return getTriggerMonthsFromAnp(
+      scopedAnpData,
+      config.baseP0,
+      config.triggerThreshold
+    );
+  }, [scopedAnpData, config.baseP0, config.triggerThreshold]);
+
+  // Sincronizar competências do retroativo diretamente com os meses apontados com gatilho da vigência
   const handleSyncRetroWithTriggers = useCallback(() => {
     const synced = buildSyncedRetroEntries(triggerMonths, retroEntries);
     setRetroEntries(synced);
 
-    const contractKey = config.id || config.contractNumber || config.client;
+    const contractKey = config.id || getContractUniqueKey(config);
     setRetroEntriesByContract((prev) => {
       const next = { ...prev, [contractKey]: synced };
       setStoredItem(STORAGE_KEYS.RETRO_ENTRIES_BY_CONTRACT, next);
@@ -563,9 +752,26 @@ export default function ReajusteTarifarioPage() {
     });
 
     showToast(
-      `Competências sincronizadas com os ${triggerMonths.length} meses em que os gatilhos ocorreram.`
+      `Competências sincronizadas com os ${triggerMonths.length} meses em que os gatilhos ocorreram nesta vigência.`
     );
   }, [triggerMonths, retroEntries, config, showToast]);
+
+  // Sincronizar todas as competências com gatilho do ano completo de 2026
+  const handleSyncAllYearTriggers = useCallback(() => {
+    const synced = buildSyncedRetroEntries(allYearTriggerMonths, retroEntries);
+    setRetroEntries(synced);
+
+    const contractKey = config.id || getContractUniqueKey(config);
+    setRetroEntriesByContract((prev) => {
+      const next = { ...prev, [contractKey]: synced };
+      setStoredItem(STORAGE_KEYS.RETRO_ENTRIES_BY_CONTRACT, next);
+      return next;
+    });
+
+    showToast(
+      `Competências sincronizadas com todos os ${allYearTriggerMonths.length} meses com gatilho de 2026.`
+    );
+  }, [allYearTriggerMonths, retroEntries, config, showToast]);
 
   // Zerar quilometragens de todas as competências
   const handleClearAllKm = useCallback(() => {
@@ -576,7 +782,7 @@ export default function ReajusteTarifarioPage() {
     }));
     setRetroEntries(cleared);
 
-    const contractKey = config.id || config.contractNumber || config.client;
+    const contractKey = config.id || getContractUniqueKey(config);
     setRetroEntriesByContract((prev) => {
       const next = { ...prev, [contractKey]: cleared };
       setStoredItem(STORAGE_KEYS.RETRO_ENTRIES_BY_CONTRACT, next);
@@ -590,7 +796,7 @@ export default function ReajusteTarifarioPage() {
   const handleUpdateRetroEntries = useCallback(
     (newEntries: RetroactiveSimulation[]) => {
       setRetroEntries(newEntries);
-      const contractKey = config.id || config.contractNumber || config.client;
+      const contractKey = config.id || getContractUniqueKey(config);
       setRetroEntriesByContract((prev) => {
         const next = { ...prev, [contractKey]: newEntries };
         setStoredItem(STORAGE_KEYS.RETRO_ENTRIES_BY_CONTRACT, next);
@@ -605,15 +811,9 @@ export default function ReajusteTarifarioPage() {
     (updatedContract: ContractConfig) => {
       setConfig(updatedContract);
       setContracts((prev) =>
-        prev.map((c) => {
-          const isMatch =
-            (c.id && updatedContract.id && c.id === updatedContract.id) ||
-            (c.contractNumber &&
-              updatedContract.contractNumber &&
-              c.contractNumber === updatedContract.contractNumber) ||
-            c.client === updatedContract.client;
-          return isMatch ? updatedContract : c;
-        })
+        prev.map((c) =>
+          isSameContract(c, updatedContract) ? updatedContract : c
+        )
       );
     },
     []
@@ -625,29 +825,27 @@ export default function ReajusteTarifarioPage() {
       setConfig(updatedContract);
       setSliderP1(updatedContract.currentP1);
 
-      const updatedContracts = contracts.map((c) => {
-        const isMatch =
-          (c.id && updatedContract.id && c.id === updatedContract.id) ||
-          (c.contractNumber &&
-            updatedContract.contractNumber &&
-            c.contractNumber === updatedContract.contractNumber) ||
-          c.client === updatedContract.client;
-        return isMatch ? updatedContract : c;
-      });
+      const updatedContracts = contracts.map((c) =>
+        isSameContract(c, updatedContract) ? updatedContract : c
+      );
       setContracts(updatedContracts);
 
-      // Recalcular meses de disparo com os novos parâmetros contratuais
+      // Recalcular meses de disparo com os novos parâmetros contratuais e intervalo de vigência na praça ativa
+      const targetScope = updatedContract.defaultAnpScope || anpScope;
+      const historyForContract = getAnpHistoryByScope(targetScope, anpData);
       const newTriggerMonths = getTriggerMonthsFromAnp(
-        anpData,
+        historyForContract,
         updatedContract.baseP0,
-        updatedContract.triggerThreshold
+        updatedContract.triggerThreshold,
+        updatedContract.startDate,
+        updatedContract.endDate
       );
       const syncedRetro = buildSyncedRetroEntries(newTriggerMonths, retroEntries);
       setRetroEntries(syncedRetro);
 
       // Persistir permanentemente no localStorage para sobreviver a recarregamento da página
       const contractKey =
-        updatedContract.id || updatedContract.contractNumber || updatedContract.client;
+        updatedContract.id || getContractUniqueKey(updatedContract);
       setStoredItem(STORAGE_KEYS.CONTRACTS, updatedContracts);
       setStoredItem(STORAGE_KEYS.ACTIVE_CONTRACT_ID, updatedContract.id || '');
       setStoredItem(STORAGE_KEYS.ACTIVE_CONFIG, updatedContract);
@@ -663,40 +861,37 @@ export default function ReajusteTarifarioPage() {
         `Parâmetros atualizados e salvos com sucesso para ${updatedContract.client}. Novo P0: R$ ${updatedContract.baseP0.toFixed(2)}/L · Limiar: ${(updatedContract.triggerThreshold * 100).toFixed(2)}%.`
       );
     },
-    [contracts, anpData, retroEntries, showToast]
+    [contracts, anpData, anpScope, retroEntries, showToast]
   );
 
   // Handle reset to default enterprise configuration
   const handleResetContractToDefault = useCallback(() => {
     const defaultMatched =
-      ENTERPRISE_CONTRACTS.find(
-        (c) =>
-          (c.id && config.id && c.id === config.id) ||
-          (c.contractNumber && config.contractNumber && c.contractNumber === config.contractNumber) ||
-          c.client === config.client
-      ) || ENTERPRISE_CONTRACTS[0];
+      ENTERPRISE_CONTRACTS.find((c) => isSameContract(c, config)) ||
+      ENTERPRISE_CONTRACTS[0];
 
     setConfig(defaultMatched);
     setSliderP1(defaultMatched.currentP1);
 
-    const updatedContracts = contracts.map((c) => {
-      const isMatch =
-        (c.id && defaultMatched.id && c.id === defaultMatched.id) ||
-        c.client === defaultMatched.client;
-      return isMatch ? defaultMatched : c;
-    });
+    const updatedContracts = contracts.map((c) =>
+      isSameContract(c, defaultMatched) ? defaultMatched : c
+    );
     setContracts(updatedContracts);
 
+    const targetScope = defaultMatched.defaultAnpScope || anpScope;
+    const historyForDefault = getAnpHistoryByScope(targetScope, anpData);
     const newTriggerMonths = getTriggerMonthsFromAnp(
-      anpData,
+      historyForDefault,
       defaultMatched.baseP0,
-      defaultMatched.triggerThreshold
+      defaultMatched.triggerThreshold,
+      defaultMatched.startDate,
+      defaultMatched.endDate
     );
     const syncedRetro = buildSyncedRetroEntries(newTriggerMonths);
     setRetroEntries(syncedRetro);
 
     const contractKey =
-      defaultMatched.id || defaultMatched.contractNumber || defaultMatched.client;
+      defaultMatched.id || getContractUniqueKey(defaultMatched);
     setStoredItem(STORAGE_KEYS.CONTRACTS, updatedContracts);
     setStoredItem(STORAGE_KEYS.ACTIVE_CONTRACT_ID, defaultMatched.id || '');
     setStoredItem(STORAGE_KEYS.ACTIVE_CONFIG, defaultMatched);
@@ -709,7 +904,85 @@ export default function ReajusteTarifarioPage() {
     });
 
     showToast(`Parâmetros restaurados para o padrão de fábrica de ${defaultMatched.client}.`);
-  }, [config, contracts, anpData, showToast]);
+  }, [config, contracts, anpData, anpScope, showToast]);
+
+  // Criar nova fase ou ciclo para o cliente atual
+  const handleCreatePhase = useCallback(
+    (baseContract: ContractConfig) => {
+      const clientContracts = contracts.filter(
+        (c) => c.client.toLowerCase().trim() === baseContract.client.toLowerCase().trim()
+      );
+      const nextIndex = clientContracts.length + 1;
+      const nextPhaseName = `Fase ${nextIndex}`;
+      const slug = baseContract.client.toLowerCase().replace(/[^a-z0-9]/g, '-');
+      const newContractId = `ct-${slug}-fase${nextIndex}-${Date.now()}`;
+
+      let nextStartDate = '04/07/2026';
+      if (baseContract.endDate) {
+        const prevEnd = parseFlexibleDate(baseContract.endDate);
+        if (prevEnd) {
+          prevEnd.setDate(prevEnd.getDate() + 1);
+          const d = String(prevEnd.getDate()).padStart(2, '0');
+          const m = String(prevEnd.getMonth() + 1).padStart(2, '0');
+          const y = prevEnd.getFullYear();
+          nextStartDate = `${d}/${m}/${y}`;
+        }
+      }
+
+      const newPhaseContract: ContractConfig = {
+        ...baseContract,
+        id: newContractId,
+        contractNumber: `${baseContract.contractNumber?.replace(/\(Fase \d+\)/, '') || 'CT-2026'} (${nextPhaseName})`.trim(),
+        phaseName: `${nextPhaseName} (A partir de ${nextStartDate})`,
+        startDate: nextStartDate,
+        endDate: '',
+        status: 'Ativo & Operacional',
+        tariffs: {
+          prancha: {
+            ...baseContract.tariffs.prancha,
+            description: `${baseContract.tariffs.prancha.description} (${nextPhaseName})`,
+          },
+          plataforma: {
+            ...baseContract.tariffs.plataforma,
+            description: `${baseContract.tariffs.plataforma.description} (${nextPhaseName})`,
+          },
+        },
+      };
+
+      const updatedContracts = [newPhaseContract, ...contracts];
+      setContracts(updatedContracts);
+      setConfig(newPhaseContract);
+      setSliderP1(newPhaseContract.currentP1);
+
+      const targetScope = newPhaseContract.defaultAnpScope || anpScope;
+      const historyForPhase = getAnpHistoryByScope(targetScope, anpData);
+      const newTriggerMonths = getTriggerMonthsFromAnp(
+        historyForPhase,
+        newPhaseContract.baseP0,
+        newPhaseContract.triggerThreshold,
+        newPhaseContract.startDate,
+        newPhaseContract.endDate
+      );
+      const syncedRetro = buildSyncedRetroEntries(newTriggerMonths);
+      setRetroEntries(syncedRetro);
+
+      setStoredItem(STORAGE_KEYS.CONTRACTS, updatedContracts);
+      setStoredItem(STORAGE_KEYS.ACTIVE_CONTRACT_ID, newPhaseContract.id);
+      setStoredItem(STORAGE_KEYS.ACTIVE_CONFIG, newPhaseContract);
+      setStoredItem(STORAGE_KEYS.SLIDER_P1, newPhaseContract.currentP1);
+
+      setRetroEntriesByContract((prev) => {
+        const next = { ...prev, [newContractId]: syncedRetro };
+        setStoredItem(STORAGE_KEYS.RETRO_ENTRIES_BY_CONTRACT, next);
+        return next;
+      });
+
+      showToast(
+        `Nova fase (${newPhaseContract.phaseName}) criada com sucesso para ${newPhaseContract.client}!`
+      );
+    },
+    [contracts, anpData, anpScope, showToast]
+  );
 
   return (
     <div className="min-h-screen bg-slate-100 dark:bg-[#0c1017] text-slate-900 dark:text-[#f8fafc] transition-colors duration-200">
@@ -730,6 +1003,8 @@ export default function ReajusteTarifarioPage() {
         isRefreshingAnp={isRefreshingAnp}
         onOpenHistory={() => setIsHistoryModalOpen(true)}
         onOpenAnpTracker={() => setActiveTab('anp-history')}
+        anpScope={anpScope}
+        currentScopePrice={anpScope === 'TRES_LAGOAS' ? priceTresLagoas : priceMS}
       />
 
       {/* MAIN SCREEN (Hidden on print) */}
@@ -860,11 +1135,11 @@ export default function ReajusteTarifarioPage() {
                 <span>
                   <strong>Série Histórica de Preços da ANP:</strong> Foram mapeados{' '}
                   <strong className="text-red-600 dark:text-red-400">
-                    {triggerMonths.length} meses de disparo de gatilho (≥{(config.triggerThreshold * 100).toFixed(0)}%)
+                    {triggerMonths.length} meses de disparo de gatilho (≥{formatThresholdPct(config.triggerThreshold * 100)}%)
                   </strong>{' '}
-                  em Mato Grosso do Sul, com pico de{' '}
+                  em {anpScope === 'TRES_LAGOAS' ? 'Três Lagoas / MS' : 'Mato Grosso do Sul (Estado)'}, com pico de{' '}
                   <strong>
-                    +{peakAnpRecord ? peakAnpRecord.deltaPercent.toFixed(2) : '23.49'}% em{' '}
+                    {peakAnpRecord ? `${peakAnpRecord.deltaPercent >= 0 ? '+' : ''}${peakAnpRecord.deltaPercent.toFixed(2)}` : '+23.83'}% em{' '}
                     {peakAnpRecord ? peakAnpRecord.period : 'Out/2026'}
                   </strong>.
                 </span>
@@ -878,18 +1153,26 @@ export default function ReajusteTarifarioPage() {
               </button>
             </div>
 
-            {/* CONTRACT BANNER */}
+            {/* CONTRACT BANNER COM SELETOR DE PRAÇA */}
             <ContractBanner
               config={config}
               scenario={activeScenario}
               onOpenSettings={() => setIsConfigModalOpen(true)}
+              anpScope={anpScope}
+              onSelectAnpScope={handleSelectAnpScope}
+              priceMS={priceMS}
+              priceTresLagoas={priceTresLagoas}
             />
 
             {/* KPI TRIGGER GRID */}
             <KpiGrid config={config} scenario={activeScenario} />
 
             {/* CALCULATION MEMORY TABLE & TARIFF CARDS */}
-            <CalculationMemory config={config} scenario={activeScenario} />
+            <CalculationMemory
+              config={config}
+              scenario={activeScenario}
+              anpScope={anpScope}
+            />
 
             {/* RETROACTIVE CALCULATOR / INVOICE RECONCILIATION */}
             <RetroactiveCalculator
@@ -898,9 +1181,12 @@ export default function ReajusteTarifarioPage() {
               onUpdateEntries={handleUpdateRetroEntries}
               triggerMonthsCount={triggerMonths.length}
               triggerMonthsLabel={triggerMonthsLabel}
+              allYearTriggersCount={allYearTriggerMonths.length}
               onSyncWithTriggers={handleSyncRetroWithTriggers}
+              onSyncAllYearTriggers={handleSyncAllYearTriggers}
               onClearKm={handleClearAllKm}
               contractClient={config.client}
+              contractConfig={config}
             />
 
             {/* SENSITIVITY SIMULATION MATRIX */}
@@ -911,6 +1197,7 @@ export default function ReajusteTarifarioPage() {
               officialP1={config.currentP1}
               sensitivityList={sensitivityList}
               activeScenario={activeScenario}
+              triggerThreshold={config.triggerThreshold}
             />
           </div>
         )}
@@ -918,6 +1205,55 @@ export default function ReajusteTarifarioPage() {
         {/* TAB 2: HISTÓRICO ANP & GRÁFICO DE GATILHOS */}
         {activeTab === 'anp-history' && (
           <div className="space-y-6">
+            {/* Active Contract Phase Context Banner */}
+            <div className="p-4 rounded-xl bg-white dark:bg-[#131923] border border-slate-200 dark:border-[#283548] shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-4">
+              <div className="space-y-1">
+                <div className="flex items-center gap-2 flex-wrap text-xs">
+                  <span className="px-2 py-0.5 rounded font-mono font-bold uppercase bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30">
+                    {config.client}
+                  </span>
+                  <span className="font-bold text-slate-900 dark:text-white">
+                    {config.phaseName || config.contractNumber}
+                  </span>
+                  <span className="text-slate-400">•</span>
+                  <span className="text-slate-600 dark:text-slate-400">
+                    Vigência Contratual:{' '}
+                    <strong className="text-slate-800 dark:text-slate-200">
+                      {formatDateBR(config.startDate)}
+                    </strong>{' '}
+                    a{' '}
+                    <strong className="text-slate-800 dark:text-slate-200">
+                      {config.endDate ? formatDateBR(config.endDate) : 'Em vigor (Vigente)'}
+                    </strong>
+                  </span>
+                </div>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Visualização parametrizada para a vigência do cliente selecionado. Preço Base P0 vigente:{' '}
+                  <strong className="font-mono text-emerald-600 dark:text-emerald-400">
+                    R$ {config.baseP0.toFixed(2)}/L
+                  </strong>{' '}
+                  · Limiar de disparo de gatilho:{' '}
+                  <strong className="font-mono text-red-600 dark:text-red-400">
+                    {(config.triggerThreshold * 100).toFixed(2)}%
+                  </strong>.
+                </p>
+              </div>
+
+              <div className="flex items-center gap-2 flex-wrap shrink-0">
+                <AnpScopeSwitcher
+                  currentScope={anpScope}
+                  onSelectScope={handleSelectAnpScope}
+                  priceMS={priceMS}
+                  priceTresLagoas={priceTresLagoas}
+                  compact
+                />
+                <div className="px-3 py-1.5 rounded-lg bg-red-500/10 border border-red-500/30 flex items-center gap-1.5 text-xs font-bold text-red-600 dark:text-red-400 font-mono">
+                  <span className="w-2 h-2 rounded-full bg-red-500 animate-pulse"></span>
+                  <span>{triggerMonths.length} Meses com Gatilho nesta Vigência</span>
+                </div>
+              </div>
+            </div>
+
             {/* Active Simulation Notice when loaded from ANP */}
             <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
               <div className="text-emerald-800 dark:text-emerald-300">
@@ -943,18 +1279,27 @@ export default function ReajusteTarifarioPage() {
 
             {/* INTERACTIVE CHART */}
             <AnpChart
-              data={anpData}
+              key={`anp-chart-${config.id || config.client}-${anpScope}`}
+              data={scopedAnpData}
               onSelectRecord={handleSelectAnpRecord}
               selectedRecordId={selectedAnpId}
+              contractConfig={config}
+              currentSimulatorP1={sliderP1}
+              activeScenario={activeScenario}
+              officialP1={config.currentP1}
+              anpScope={anpScope}
             />
 
             {/* ANALYTICAL ANP TABLE */}
             <AnpHistoryTable
-              data={anpData}
+              key={`anp-table-${config.id || config.client}-${anpScope}`}
+              data={scopedAnpData}
               onSelectRecord={handleSelectAnpRecord}
               onAddRecord={handleAddAnpRecord}
               selectedRecordId={selectedAnpId}
               currentBaseP0={config.baseP0}
+              contractConfig={config}
+              anpScope={anpScope}
             />
           </div>
         )}
@@ -984,9 +1329,12 @@ export default function ReajusteTarifarioPage() {
         isOpen={isConfigModalOpen}
         onClose={() => setIsConfigModalOpen(false)}
         contract={config}
+        contracts={contracts}
         onSaveContract={handleSaveContract}
         onResetToDefault={handleResetContractToDefault}
         onLiveUpdate={handleLiveUpdateContract}
+        onSelectContract={handleSelectContract}
+        onCreatePhase={handleCreatePhase}
       />
     </div>
   );

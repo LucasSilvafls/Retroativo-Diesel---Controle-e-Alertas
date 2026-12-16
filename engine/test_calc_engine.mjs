@@ -24,7 +24,6 @@ describe('CalcEngine (JavaScript / TypeScript)', () => {
       peso_diesel: 0.3702,
       tipo_gatilho: 'PONDERADO',
       percentual_gatilho: 8.0,
-      componentes_adicionais_perc: 0.65,
       fator_customizado: 1.0872,
       servicos: servicosEldorado
     });
