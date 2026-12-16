@@ -2,20 +2,20 @@ import type { Metadata } from 'next';
 import './globals.css';
 
 export const metadata: Metadata = {
-  title: 'Retroativo Automático - Reajuste Tarifário Eldorado Brasil | Casagrande',
+  title: 'Retroativo Automático - Casagrande Gestão Contratual',
   description:
-    'Sistema de apuração contínua de variação de combustível ANP Diesel S-10, disparo de gatilho contratual, memória de cálculo analítica e homologação de virada de base para Eldorado Brasil Celulose.',
+    'Plataforma de acompanhamento de reajuste tarifário, memória de cálculo oficial e série histórica ANP do Diesel S-10.',
   openGraph: {
-    title: 'Retroativo Automático - Reajuste Tarifário Eldorado Brasil | Casagrande',
+    title: 'Retroativo Automático - Casagrande Gestão Contratual',
     description:
-      'Sistema de apuração contínua de variação de combustível ANP Diesel S-10, disparo de gatilho contratual, memória de cálculo analítica e homologação de virada de base para Eldorado Brasil Celulose.',
+      'Plataforma de acompanhamento de reajuste tarifário, memória de cálculo oficial e série histórica ANP do Diesel S-10.',
     type: 'website',
   },
   twitter: {
     card: 'summary_large_image',
-    title: 'Retroativo Automático - Reajuste Tarifário Eldorado Brasil | Casagrande',
+    title: 'Retroativo Automático - Casagrande Gestão Contratual',
     description:
-      'Sistema de apuração contínua de variação de combustível ANP Diesel S-10, disparo de gatilho contratual, memória de cálculo analítica e homologação de virada de base para Eldorado Brasil Celulose.',
+      'Plataforma de acompanhamento de reajuste tarifário, memória de cálculo oficial e série histórica ANP do Diesel S-10.',
   },
 };
 
@@ -25,13 +25,8 @@ export default function RootLayout({
   children: React.ReactNode;
 }) {
   return (
-    <html lang="pt-BR" className="dark scroll-smooth">
-      <body
-        className="font-sans antialiased min-h-screen bg-[#0c1017] text-[#f8fafc] selection:bg-emerald-500/30 transition-colors duration-200"
-        suppressHydrationWarning
-      >
-        {children}
-      </body>
+    <html lang="pt-BR" className="scroll-smooth" suppressHydrationWarning>
+      <body suppressHydrationWarning>{children}</body>
     </html>
   );
 }

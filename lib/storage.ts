@@ -160,7 +160,15 @@ export function mergeContractsWithDefaults(storedList: ContractConfig[]): Contra
       id: resolvedId,
       startDate: safeStartDate,
       endDate: stored.endDate !== undefined ? stored.endDate : baseDefault.endDate,
+      isVigenciaAtiva:
+        stored.isVigenciaAtiva !== undefined
+          ? stored.isVigenciaAtiva
+          : baseDefault.isVigenciaAtiva !== false &&
+            stored.status !== 'Encerrado / Fase Concluída',
       phaseName: stored.phaseName && !stored.phaseName.includes('25/10') ? stored.phaseName : baseDefault.phaseName,
+      fleetCount: stored.fleetCount ?? baseDefault.fleetCount ?? 18,
+      monthlyKmPrancha: stored.monthlyKmPrancha ?? baseDefault.monthlyKmPrancha ?? 42000,
+      monthlyKmPlat: stored.monthlyKmPlat ?? baseDefault.monthlyKmPlat ?? 28000,
       tariffs: {
         prancha: {
           ...baseDefault.tariffs.prancha,

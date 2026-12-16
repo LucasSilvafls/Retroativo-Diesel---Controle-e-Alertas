@@ -9,6 +9,7 @@ export const ENTERPRISE_CONTRACTS: ContractConfig[] = [
     phaseName: 'Ciclo Anual 2026 (Base P0 R$ 5,96)',
     startDate: '01/01/2026',
     endDate: '',
+    isVigenciaAtiva: true,
     segment: 'Celulose & Logística Florestal Dedicada',
     location: 'Três Lagoas / MS',
     defaultAnpScope: 'TRES_LAGOAS',
@@ -20,6 +21,9 @@ export const ENTERPRISE_CONTRACTS: ContractConfig[] = [
     anpSource: 'ANP Três Lagoas Oficial 2026 (8 Postos)',
     dieselWeight: 0.3702,
     triggerThreshold: 0.08,
+    fleetCount: 18,
+    monthlyKmPrancha: 42000,
+    monthlyKmPlat: 28000,
     tariffs: {
       prancha: {
         id: 'prancha',
@@ -43,6 +47,7 @@ export const ENTERPRISE_CONTRACTS: ContractConfig[] = [
     phaseName: 'Fase 2 - Pós-Repactuação (A partir de 04/07/2026)',
     startDate: '04/07/2026',
     endDate: '',
+    isVigenciaAtiva: true,
     segment: 'Celulose & Logística Florestal Dedicada',
     location: 'Três Lagoas / MS',
     defaultAnpScope: 'TRES_LAGOAS',
@@ -54,6 +59,9 @@ export const ENTERPRISE_CONTRACTS: ContractConfig[] = [
     anpSource: 'ANP Três Lagoas Oficial 2026 (8 Postos)',
     dieselWeight: 0.3702,
     triggerThreshold: 0.08,
+    fleetCount: 18,
+    monthlyKmPrancha: 42000,
+    monthlyKmPlat: 28000,
     tariffs: {
       prancha: {
         id: 'prancha',
@@ -77,6 +85,7 @@ export const ENTERPRISE_CONTRACTS: ContractConfig[] = [
     phaseName: 'Fase 1 (Até 03/07/2026)',
     startDate: '01/01/2026',
     endDate: '03/07/2026',
+    isVigenciaAtiva: false,
     segment: 'Celulose & Logística Florestal Dedicada',
     location: 'Três Lagoas / MS',
     defaultAnpScope: 'TRES_LAGOAS',
@@ -88,6 +97,9 @@ export const ENTERPRISE_CONTRACTS: ContractConfig[] = [
     anpSource: 'ANP MS Oficial 2026',
     dieselWeight: 0.3702,
     triggerThreshold: 0.08,
+    fleetCount: 18,
+    monthlyKmPrancha: 42000,
+    monthlyKmPlat: 28000,
     tariffs: {
       prancha: {
         id: 'prancha',
@@ -111,6 +123,7 @@ export const ENTERPRISE_CONTRACTS: ContractConfig[] = [
     phaseName: 'Ciclo Anual 2026',
     startDate: '01/01/2026',
     endDate: '',
+    isVigenciaAtiva: true,
     segment: 'Operações Florestais & Madeira Picada',
     location: 'Ribas do Rio Pardo / MS',
     defaultAnpScope: 'MS',
@@ -122,6 +135,9 @@ export const ENTERPRISE_CONTRACTS: ContractConfig[] = [
     anpSource: 'ANP MS Oficial 2026',
     dieselWeight: 0.385,
     triggerThreshold: 0.08,
+    fleetCount: 24,
+    monthlyKmPrancha: 54000,
+    monthlyKmPlat: 36000,
     tariffs: {
       prancha: {
         id: 'prancha',
@@ -145,6 +161,7 @@ export const ENTERPRISE_CONTRACTS: ContractConfig[] = [
     phaseName: 'Ciclo Anual 2026',
     startDate: '01/01/2026',
     endDate: '',
+    isVigenciaAtiva: true,
     segment: 'Celulose Solúvel & Eucalipto',
     location: 'Lençóis Paulista / SP',
     status: 'Ativo & Operacional',
@@ -155,6 +172,9 @@ export const ENTERPRISE_CONTRACTS: ContractConfig[] = [
     anpSource: 'ANP SP',
     dieselWeight: 0.378,
     triggerThreshold: 0.08,
+    fleetCount: 16,
+    monthlyKmPrancha: 38000,
+    monthlyKmPlat: 24000,
     tariffs: {
       prancha: {
         id: 'prancha',

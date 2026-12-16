@@ -8,6 +8,7 @@ export interface ContractConfig {
   phaseName?: string; // Ex: 'Fase 1 (Até 03/07/2026)' ou 'Fase 2 (A partir de 04/07/2026)'
   startDate: string; // Data de início da vigência (Ex: '01/01/2026' ou '2026-01-01')
   endDate?: string; // Data de término da vigência (Ex: '03/07/2026' ou vazio para vigente)
+  isVigenciaAtiva?: boolean;
   segment?: string;
   location: string;
   defaultAnpScope?: AnpScope; // Praça ANP preferencial: 'MS' (Estado) ou 'TRES_LAGOAS' (Município)
@@ -19,6 +20,9 @@ export interface ContractConfig {
   anpSource: string;
   dieselWeight: number; // 0.3702 (37.02%)
   triggerThreshold: number; // 0.08 (8.00%)
+  fleetCount?: number;
+  monthlyKmPrancha?: number;
+  monthlyKmPlat?: number;
   tariffs: {
     prancha: {
       id: 'prancha';
