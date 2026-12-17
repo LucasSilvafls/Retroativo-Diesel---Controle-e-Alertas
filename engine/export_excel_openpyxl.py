@@ -11,6 +11,7 @@ e Conformidade Estrita com Tipagem Numérica, Formatações e Padrão ANP
 import os
 import sys
 import json
+import re
 import argparse
 from datetime import datetime, date
 from decimal import Decimal
@@ -118,6 +119,41 @@ MONTH_NAMES_PT = [
     "Julho", "Agosto", "Setembro", "Outubro", "Novembro", "Dezembro"
 ]
 
+FORMULA_TRIGGER_RE = re.compile(r"^[\s\x00-\x1f]*[=+\-@|]")
+
+# Série histórica baseline estática de Três Lagoas para uso apenas em modo offline/demo sem payload
+DEFAULT_WEEKS_TL_2026 = [
+    {
+        **w,
+        "p": round(w["p"] + (0.02 if (w["w"] - 1) % 4 == 0 else (-0.01 if (w["w"] - 1) % 4 == 1 else (0.01 if (w["w"] - 1) % 4 == 2 else 0.0))), 2),
+        "min": round(w["min"] + 0.04, 2),
+        "max": round(w["max"] - 0.03, 2),
+        "postos": 8,
+    }
+    for w in DEFAULT_WEEKS_2026
+]
+
+
+def sanitize_excel_text(val: Any, max_len: int = 500) -> str:
+    """Neutraliza strings contra Excel Formula Injection (CWE-1236)."""
+    if val is None:
+        return ""
+    cleaned = str(val).replace("\x00", "").strip()[:max_len]
+    if not cleaned:
+        return ""
+    if FORMULA_TRIGGER_RE.match(cleaned):
+        return f"'{cleaned}"
+    return cleaned
+
+
+def set_safe_text_cell(ws, row: int, col: int, val: Any, max_len: int = 500):
+    """Escreve célula textual sanitizada e força data_type='s' (nunca fórmula 'f')."""
+    safe_str = sanitize_excel_text(val, max_len=max_len)
+    cell = ws.cell(row=row, column=col)
+    cell.value = safe_str
+    cell.data_type = "s"
+    return cell
+
 
 def extrair_datas_periodo(periodo_str: str, ano_padrao: int = 2026):
     """Extrai Data Inicial e Data Final do texto de período ('25/10 a 31/10/2026')."""
@@ -136,32 +172,40 @@ def extrair_datas_periodo(periodo_str: str, ano_padrao: int = 2026):
     return f"01/01/{ano_padrao}", f"07/01/{ano_padrao}"
 
 
-def calcular_agregados_mensais(semanas_ms: List[Dict[str, Any]], base_p0: float, threshold_pct: float):
+def calcular_agregados_mensais(
+    semanas_ms: List[Dict[str, Any]],
+    base_p0: float,
+    threshold_pct: float,
+    semanas_tl: Optional[List[Dict[str, Any]]] = None,
+):
     """
-    Calcula os consolidados mensais de 2026 para:
+    Calcula os consolidados mensais de 2026 a partir das séries reais de:
     1. Estado de Mato Grosso do Sul (MS)
-    2. Município de Três Lagoas (MS)
+    2. Município de Três Lagoas (MS) — sem fabricação sintética quando ausente
     """
-    # Agrupar semanas por mês
-    meses_dict: Dict[int, List[Dict[str, Any]]] = {}
+    safe_p0 = max(0.01, float(base_p0))
+    meses_ms: Dict[int, List[Dict[str, Any]]] = {}
     for s in semanas_ms:
-        m = s["m"]
-        meses_dict.setdefault(m, []).append(s)
+        m = int(s["m"])
+        meses_ms.setdefault(m, []).append(s)
+
+    meses_tl: Dict[int, List[Dict[str, Any]]] = {}
+    for s in (semanas_tl or []):
+        m = int(s["m"])
+        meses_tl.setdefault(m, []).append(s)
 
     mensal_ms = []
     mensal_tl = []
 
-    # Iterar meses cronologicamente de 1 a 12
-    for m in sorted(meses_dict.keys()):
-        items_ms = meses_dict[m]
+    for m in sorted(meses_ms.keys()):
+        items_ms = meses_ms[m]
         count_weeks = len(items_ms)
         competencia = f"{m:02d}/2026"
 
-        # 1. Mato Grosso do Sul (MS)
-        avg_p_ms = sum(x["p"] for x in items_ms) / count_weeks
-        min_p_ms = min(x["min"] for x in items_ms)
-        max_p_ms = max(x["max"] for x in items_ms)
-        delta_ms = (avg_p_ms - base_p0) / base_p0
+        avg_p_ms = sum(float(x["p"]) for x in items_ms) / count_weeks
+        min_p_ms = min(float(x["min"]) for x in items_ms)
+        max_p_ms = max(float(x["max"]) for x in items_ms)
+        delta_ms = (avg_p_ms - safe_p0) / safe_p0
 
         mensal_ms.append({
             "competencia": competencia,
@@ -172,43 +216,34 @@ def calcular_agregados_mensais(semanas_ms: List[Dict[str, Any]], base_p0: float,
             "preco_medio": round(avg_p_ms, 3),
             "preco_min": round(min_p_ms, 3),
             "preco_max": round(max_p_ms, 3),
-            "base_p0": round(base_p0, 3),
+            "base_p0": round(safe_p0, 3),
             "delta_frac": delta_ms,
             "delta_pct": delta_ms * 100,
             "gatilho": delta_ms * 100 >= threshold_pct
         })
 
-        # 2. Município de Três Lagoas (MS)
-        # Aplica a variação local calibrada da praça de Três Lagoas
-        p_tl_list = []
-        min_tl_list = []
-        max_tl_list = []
-        for x in items_ms:
-            idx = x["w"] - 1
-            delta_tl = 0.02 if idx % 4 == 0 else (-0.01 if idx % 4 == 1 else (0.01 if idx % 4 == 2 else 0.0))
-            p_tl_list.append(round(x["p"] + delta_tl, 2))
-            min_tl_list.append(round(x["min"] + 0.04, 2))
-            max_tl_list.append(round(x["max"] - 0.03, 2))
+        items_tl = meses_tl.get(m, [])
+        if items_tl:
+            count_tl = len(items_tl)
+            avg_p_tl = sum(float(x["p"]) for x in items_tl) / count_tl
+            min_p_tl = min(float(x["min"]) for x in items_tl)
+            max_p_tl = max(float(x["max"]) for x in items_tl)
+            delta_tl = (avg_p_tl - safe_p0) / safe_p0
 
-        avg_p_tl = sum(p_tl_list) / count_weeks
-        min_p_tl = min(min_tl_list)
-        max_p_tl = max(max_tl_list)
-        delta_tl = (avg_p_tl - base_p0) / base_p0
-
-        mensal_tl.append({
-            "competencia": competencia,
-            "ano": 2026,
-            "mes": m,
-            "mes_nome": MONTH_NAMES_PT[m - 1],
-            "semanas_count": count_weeks,
-            "preco_medio": round(avg_p_tl, 3),
-            "preco_min": round(min_p_tl, 3),
-            "preco_max": round(max_p_tl, 3),
-            "base_p0": round(base_p0, 3),
-            "delta_frac": delta_tl,
-            "delta_pct": delta_tl * 100,
-            "gatilho": delta_tl * 100 >= threshold_pct
-        })
+            mensal_tl.append({
+                "competencia": competencia,
+                "ano": 2026,
+                "mes": m,
+                "mes_nome": MONTH_NAMES_PT[m - 1],
+                "semanas_count": count_tl,
+                "preco_medio": round(avg_p_tl, 3),
+                "preco_min": round(min_p_tl, 3),
+                "preco_max": round(max_p_tl, 3),
+                "base_p0": round(safe_p0, 3),
+                "delta_frac": delta_tl,
+                "delta_pct": delta_tl * 100,
+                "gatilho": delta_tl * 100 >= threshold_pct
+            })
 
     return mensal_ms, mensal_tl
 
@@ -288,14 +323,14 @@ def criar_aba_historico_e_variacoes(
 
     for i in range(num_rows):
         r_ms = mensal_ms[i]
-        r_tl = mensal_tl[i]
+        r_tl = mensal_tl[i] if i < len(mensal_tl) else None
         curr_row = first_data_row + i
 
         # Zebra fill leve
         row_fill = FILL_ZEBRA if i % 2 == 1 else None
 
         # --- TABELA 1: MS (Colunas A a F) ---
-        c1 = ws.cell(row=curr_row, column=1, value=r_ms["competencia"])
+        c1 = set_safe_text_cell(ws, curr_row, 1, r_ms["competencia"])
         c1.font = BOLD_DATA_FONT
         c1.alignment = Alignment(horizontal="center", vertical="center")
         c1.border = THIN_BORDER
@@ -340,49 +375,50 @@ def criar_aba_historico_e_variacoes(
             c6.fill = row_fill
 
         # --- TABELA 2: TRÊS LAGOAS (Colunas H a M) ---
-        c8 = ws.cell(row=curr_row, column=8, value=r_tl["competencia"])
-        c8.font = BOLD_DATA_FONT
-        c8.alignment = Alignment(horizontal="center", vertical="center")
-        c8.border = THIN_BORDER
-        if row_fill: c8.fill = row_fill
+        if r_tl is not None:
+            c8 = set_safe_text_cell(ws, curr_row, 8, r_tl["competencia"])
+            c8.font = BOLD_DATA_FONT
+            c8.alignment = Alignment(horizontal="center", vertical="center")
+            c8.border = THIN_BORDER
+            if row_fill: c8.fill = row_fill
 
-        c9 = ws.cell(row=curr_row, column=9, value=float(r_tl["preco_medio"]))
-        c9.font = DATA_FONT
-        c9.number_format = CURRENCY_FMT_3
-        c9.alignment = Alignment(horizontal="right", vertical="center")
-        c9.border = THIN_BORDER
-        if row_fill: c9.fill = row_fill
+            c9 = ws.cell(row=curr_row, column=9, value=float(r_tl["preco_medio"]))
+            c9.font = DATA_FONT
+            c9.number_format = CURRENCY_FMT_3
+            c9.alignment = Alignment(horizontal="right", vertical="center")
+            c9.border = THIN_BORDER
+            if row_fill: c9.fill = row_fill
 
-        c10 = ws.cell(row=curr_row, column=10, value=float(r_tl["preco_min"]))
-        c10.font = DATA_FONT
-        c10.number_format = CURRENCY_FMT_3
-        c10.alignment = Alignment(horizontal="right", vertical="center")
-        c10.border = THIN_BORDER
-        if row_fill: c10.fill = row_fill
+            c10 = ws.cell(row=curr_row, column=10, value=float(r_tl["preco_min"]))
+            c10.font = DATA_FONT
+            c10.number_format = CURRENCY_FMT_3
+            c10.alignment = Alignment(horizontal="right", vertical="center")
+            c10.border = THIN_BORDER
+            if row_fill: c10.fill = row_fill
 
-        c11 = ws.cell(row=curr_row, column=11, value=float(r_tl["preco_max"]))
-        c11.font = DATA_FONT
-        c11.number_format = CURRENCY_FMT_3
-        c11.alignment = Alignment(horizontal="right", vertical="center")
-        c11.border = THIN_BORDER
-        if row_fill: c11.fill = row_fill
+            c11 = ws.cell(row=curr_row, column=11, value=float(r_tl["preco_max"]))
+            c11.font = DATA_FONT
+            c11.number_format = CURRENCY_FMT_3
+            c11.alignment = Alignment(horizontal="right", vertical="center")
+            c11.border = THIN_BORDER
+            if row_fill: c11.fill = row_fill
 
-        c12 = ws.cell(row=curr_row, column=12, value=float(r_tl["base_p0"]))
-        c12.font = DATA_FONT
-        c12.number_format = CURRENCY_FMT_3
-        c12.alignment = Alignment(horizontal="right", vertical="center")
-        c12.border = THIN_BORDER
-        if row_fill: c12.fill = row_fill
+            c12 = ws.cell(row=curr_row, column=12, value=float(r_tl["base_p0"]))
+            c12.font = DATA_FONT
+            c12.number_format = CURRENCY_FMT_3
+            c12.alignment = Alignment(horizontal="right", vertical="center")
+            c12.border = THIN_BORDER
+            if row_fill: c12.fill = row_fill
 
-        c13 = ws.cell(row=curr_row, column=13, value=float(r_tl["delta_frac"]))
-        c13.font = TRIGGER_FONT if r_tl["gatilho"] else BOLD_DATA_FONT
-        c13.number_format = PERCENT_FMT
-        c13.alignment = Alignment(horizontal="right", vertical="center")
-        c13.border = THIN_BORDER
-        if r_tl["gatilho"]:
-            c13.fill = PatternFill(start_color=COLOR_TRIGGER_BG, end_color=COLOR_TRIGGER_BG, fill_type="solid")
-        elif row_fill:
-            c13.fill = row_fill
+            c13 = ws.cell(row=curr_row, column=13, value=float(r_tl["delta_frac"]))
+            c13.font = TRIGGER_FONT if r_tl["gatilho"] else BOLD_DATA_FONT
+            c13.number_format = PERCENT_FMT
+            c13.alignment = Alignment(horizontal="right", vertical="center")
+            c13.border = THIN_BORDER
+            if r_tl["gatilho"]:
+                c13.fill = PatternFill(start_color=COLOR_TRIGGER_BG, end_color=COLOR_TRIGGER_BG, fill_type="solid")
+            elif row_fill:
+                c13.fill = row_fill
 
     # 5. Ajustes de Largura de Coluna e Altura de Linhas
     ws.column_dimensions['A'].width = 18
@@ -495,25 +531,30 @@ def criar_aba_base_anp_2026(
     ws = wb.create_sheet(title="Base ANP 2026")
     ws.views.sheetView[0].showGridLines = True
 
-    # 1. Metadados do Relatório (Linhas 1 a 5)
+    # 1. Metadados do Relatório (Linhas 1 a 5) — Sanitizados contra Formula Injection
+    safe_cliente = sanitize_excel_text(cliente.upper(), max_len=120)
+    safe_fase = sanitize_excel_text(fase_contrato, max_len=120)
+
     ws.merge_cells("A1:L1")
-    ws["A1"] = f"HISTÓRICO MENSAL CONSOLIDADO DE PREÇOS ANP DIESEL S-10 - {cliente.upper()}"
-    ws["A1"].font = TITLE_FONT
-    ws["A1"].alignment = Alignment(horizontal="left", vertical="center")
+    c_title = set_safe_text_cell(
+        ws, 1, 1, f"HISTÓRICO MENSAL CONSOLIDADO DE PREÇOS ANP DIESEL S-10 - {safe_cliente}"
+    )
+    c_title.font = TITLE_FONT
+    c_title.alignment = Alignment(horizontal="left", vertical="center")
 
     metadata = [
         ("Praça / Região:", "Mato Grosso do Sul (MS) / Três Lagoas"),
-        ("Contrato / Fase:", fase_contrato),
+        ("Contrato / Fase:", safe_fase),
         ("Data da Exportação:", datetime.now().strftime("%d/%m/%Y")),
         ("Modo de Visualização:", "Consolidado Mensal (Competências de 2026)")
     ]
 
     for idx, (label, val) in enumerate(metadata, start=2):
-        cell_lbl = ws.cell(row=idx, column=1, value=label)
+        cell_lbl = set_safe_text_cell(ws, idx, 1, label)
         cell_lbl.font = BOLD_DATA_FONT
         cell_lbl.alignment = Alignment(horizontal="left", vertical="center")
 
-        cell_val = ws.cell(row=idx, column=2, value=val)
+        cell_val = set_safe_text_cell(ws, idx, 2, val)
         cell_val.font = DATA_FONT
         cell_val.alignment = Alignment(horizontal="left", vertical="center")
 
@@ -674,10 +715,14 @@ def criar_aba_base_anp_2026(
 # =============================================================================
 # CONSTRUÇÃO DA ABA 3: "Histórico Planilha ANP" (Série Oficial LPC 14 Colunas)
 # =============================================================================
-def criar_aba_historico_oficial_lpc(wb: openpyxl.Workbook, semanas_ms: List[Dict[str, Any]]):
+def criar_aba_historico_oficial_lpc(
+    wb: openpyxl.Workbook,
+    semanas_ms: List[Dict[str, Any]],
+    semanas_tl: Optional[List[Dict[str, Any]]] = None,
+):
     """
     Cria a worksheet "Histórico Planilha ANP" com o schema oficial de 14 colunas da ANP
-    abrangendo Mato Grosso do Sul (MS) e Três Lagoas para todo o ano de 2026.
+    utilizando exclusivamente registros reais fornecidos para MS e Três Lagoas.
     """
     ws = wb.create_sheet(title="Histórico Planilha ANP")
     ws.views.sheetView[0].showGridLines = True
@@ -700,7 +745,7 @@ def criar_aba_historico_oficial_lpc(wb: openpyxl.Workbook, semanas_ms: List[Dict
     ]
 
     for col_idx, h in enumerate(anp_headers, start=1):
-        cell = ws.cell(row=1, column=col_idx, value=h)
+        cell = set_safe_text_cell(ws, 1, col_idx, h)
         cell.font = HEADER_FONT
         cell.fill = FILL_HEADER
         cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
@@ -708,61 +753,61 @@ def criar_aba_historico_oficial_lpc(wb: openpyxl.Workbook, semanas_ms: List[Dict
 
     ws.row_dimensions[1].height = 26
 
-    # Ordenar cronologicamente w01 a w44
     semanas_cronologicas = sorted(semanas_ms, key=lambda s: s.get("w", 0))
+    tl_by_period = {str(t.get("period", "")): t for t in (semanas_tl or [])}
 
     curr_row = 2
-    for idx, rec in enumerate(semanas_cronologicas):
-        dt_ini, dt_fim = extrair_datas_periodo(rec["period"], 2026)
+    for rec in semanas_cronologicas:
+        dt_ini, dt_fim = extrair_datas_periodo(str(rec.get("period", "")), 2026)
         p_ms = float(rec["p"])
+        safe_p_ms = max(0.01, p_ms)
         mi_ms = float(rec["min"])
         ma_ms = float(rec["max"])
         desvio_ms = round((ma_ms - mi_ms) / 4.2, 3)
         margem_ms = round(p_ms * 0.088, 3)
-        coef_ms = round(desvio_ms / p_ms, 4)
+        coef_ms = round(desvio_ms / safe_p_ms, 4)
         postos_ms = int(rec.get("postos", 33))
 
-        # 1. Registro do Estado (MS)
-        row_estado = [
-            dt_ini, dt_fim, "CENTRO OESTE", "MATO GROSSO DO SUL", "MATO GROSSO DO SUL (ESTADO)",
-            "OLEO DIESEL S10", postos_ms, "R$ / litro", p_ms, desvio_ms, mi_ms, ma_ms, margem_ms, coef_ms
+        rows_to_write = [
+            [
+                dt_ini, dt_fim, "CENTRO OESTE", "MATO GROSSO DO SUL", "MATO GROSSO DO SUL (ESTADO)",
+                "OLEO DIESEL S10", postos_ms, "R$ / litro", p_ms, desvio_ms, mi_ms, ma_ms, margem_ms, coef_ms
+            ]
         ]
 
-        # 2. Registro do Município de Três Lagoas
-        delta_tl = 0.02 if idx % 4 == 0 else (-0.01 if idx % 4 == 1 else (0.01 if idx % 4 == 2 else 0.0))
-        p_tl = round(p_ms + delta_tl, 2)
-        mi_tl = round(mi_ms + 0.04, 2)
-        ma_tl = round(ma_ms - 0.03, 2)
-        desvio_tl = round((ma_tl - mi_tl) / 4.1, 3)
-        margem_tl = round(p_tl * 0.089, 3)
-        coef_tl = round(desvio_tl / p_tl, 4)
+        tl_rec = tl_by_period.get(str(rec.get("period", "")))
+        if tl_rec is not None:
+            p_tl = float(tl_rec["p"])
+            safe_p_tl = max(0.01, p_tl)
+            mi_tl = float(tl_rec["min"])
+            ma_tl = float(tl_rec["max"])
+            desvio_tl = round((ma_tl - mi_tl) / 4.1, 3)
+            margem_tl = round(p_tl * 0.089, 3)
+            coef_tl = round(desvio_tl / safe_p_tl, 4)
+            postos_tl = int(tl_rec.get("postos", 8))
+            rows_to_write.append([
+                dt_ini, dt_fim, "CENTRO OESTE", "MATO GROSSO DO SUL", "TRÊS LAGOAS",
+                "OLEO DIESEL S10", postos_tl, "R$ / litro", p_tl, desvio_tl, mi_tl, ma_tl, margem_tl, coef_tl
+            ])
 
-        row_tl = [
-            dt_ini, dt_fim, "CENTRO OESTE", "MATO GROSSO DO SUL", "TRÊS LAGOAS",
-            "OLEO DIESEL S10", 8, "R$ / litro", p_tl, desvio_tl, mi_tl, ma_tl, margem_tl, coef_tl
-        ]
-
-        for item_row in [row_estado, row_tl]:
+        for item_row in rows_to_write:
             for col_idx, val in enumerate(item_row, start=1):
-                c = ws.cell(row=curr_row, column=col_idx, value=val)
+                if col_idx in [1, 2, 3, 4, 5, 6, 8]:
+                    c = set_safe_text_cell(ws, curr_row, col_idx, val)
+                    c.alignment = Alignment(horizontal="center" if col_idx <= 2 else "left", vertical="center")
+                else:
+                    c = ws.cell(row=curr_row, column=col_idx, value=val)
+                    if col_idx == 7:
+                        c.number_format = INT_FMT
+                    elif col_idx in [9, 11, 12]:
+                        c.number_format = CURRENCY_FMT_2
+                    elif col_idx in [10, 13]:
+                        c.number_format = '#,##0.000'
+                    elif col_idx == 14:
+                        c.number_format = '0.0000'
+                    c.alignment = Alignment(horizontal="right", vertical="center")
                 c.font = DATA_FONT
                 c.border = THIN_BORDER
-
-                # Formatações numéricas
-                if col_idx in [1, 2, 3, 4, 5, 6, 8]:
-                    c.alignment = Alignment(horizontal="center" if col_idx <= 2 else "left", vertical="center")
-                elif col_idx == 7:  # Postos
-                    c.number_format = INT_FMT
-                    c.alignment = Alignment(horizontal="right", vertical="center")
-                elif col_idx in [9, 11, 12]:  # Preço Médio, Mínimo, Máximo
-                    c.number_format = CURRENCY_FMT_2
-                    c.alignment = Alignment(horizontal="right", vertical="center")
-                elif col_idx in [10, 13]:  # Desvio, Margem
-                    c.number_format = '#,##0.000'
-                    c.alignment = Alignment(horizontal="right", vertical="center")
-                elif col_idx == 14:  # Coef Variação
-                    c.number_format = '0.0000'
-                    c.alignment = Alignment(horizontal="right", vertical="center")
 
             ws.row_dimensions[curr_row].height = 19
             curr_row += 1
@@ -792,29 +837,27 @@ def gerar_workbook_excel_completo(
     base_p0: float = 5.96,
     cliente: str = "CASAGRANDE",
     fase_contrato: str = "Vigente",
-    threshold_pct: float = 8.0
+    threshold_pct: float = 8.0,
+    semanas_tl: Optional[List[Dict[str, Any]]] = None,
 ) -> openpyxl.Workbook:
     """
-    Constrói o Workbook Excel completo atendendo 100% dos requisitos:
-    - Aba 1: 'Histórico e Variações' (2 tabelas com schema de 6 colunas + 4 gráficos nativos LineChart)
-    - Aba 2: 'Base ANP 2026' (Série consolidada com pipeline da Tabela Analítica)
-    - Aba 3: 'Histórico Planilha ANP' (Série oficial LPC de 14 colunas)
+    Constrói o Workbook Excel completo com proteção contra Formula Injection e limites seguros.
     """
+    if base_p0 <= 0 or base_p0 > 50:
+        raise ValueError(f"base_p0 fora dos limites válidos (0 < base_p0 <= 50): {base_p0}")
+    if threshold_pct <= 0 or threshold_pct > 100:
+        raise ValueError(f"threshold_pct fora dos limites válidos (0 < threshold <= 100): {threshold_pct}")
+
     wb = openpyxl.Workbook()
 
-    semanas = semanas_ms if semanas_ms and len(semanas_ms) > 0 else DEFAULT_WEEKS_2026
+    using_default_demo = semanas_ms is None or len(semanas_ms) == 0
+    semanas = DEFAULT_WEEKS_2026 if using_default_demo else semanas_ms
+    efetivas_tl = DEFAULT_WEEKS_TL_2026 if (using_default_demo and semanas_tl is None) else (semanas_tl or [])
 
-    # 1. Calcular séries agregadas mensais
-    mensal_ms, mensal_tl = calcular_agregados_mensais(semanas, base_p0, threshold_pct)
-
-    # 2. Criar Aba 1: Histórico e Variações
+    mensal_ms, mensal_tl = calcular_agregados_mensais(semanas, base_p0, threshold_pct, efetivas_tl)
     criar_aba_historico_e_variacoes(wb, mensal_ms, mensal_tl, threshold_pct)
-
-    # 3. Criar Aba 2: Base ANP 2026
     criar_aba_base_anp_2026(wb, mensal_ms, cliente, fase_contrato, threshold_pct)
-
-    # 4. Criar Aba 3: Histórico Planilha ANP
-    criar_aba_historico_oficial_lpc(wb, semanas)
+    criar_aba_historico_oficial_lpc(wb, semanas, efetivas_tl)
 
     return wb
 
@@ -829,32 +872,41 @@ def main():
     parser.add_argument("--cliente", default="CASAGRANDE", help="Nome do Cliente Contratual")
     parser.add_argument("--fase", default="Vigente", help="Fase ou ciclo do contrato")
     parser.add_argument("--threshold", type=float, default=8.0, help="Percentual do gatilho contratual (%%)")
-    parser.add_argument("--input-json", help="Arquivo JSON ou string com registros personalizados")
+    parser.add_argument("--input-json", help="String JSON inline com registros personalizados")
+    parser.add_argument("--stdin-json", action="store_true", help="Lê payload JSON da entrada padrão (stdin)")
     parser.add_argument("--stdout", action="store_true", help="Gera os bytes do arquivo diretamente na saída padrão (stdout)")
 
     args = parser.parse_args()
 
     semanas = None
-    if args.input_json:
-        try:
-            if os.path.exists(args.input_json):
-                with open(args.input_json, "r", encoding="utf-8") as f:
-                    payload = json.load(f)
-            else:
-                payload = json.loads(args.input_json)
+    semanas_tl = None
+    raw_json = None
+    if args.stdin_json:
+        raw_json = sys.stdin.buffer.read(2 * 1024 * 1024 + 1).decode("utf-8", errors="replace")
+        if len(raw_json) > 2 * 1024 * 1024:
+            sys.stderr.write("Erro: payload JSON via stdin excedeu 2MB.\n")
+            sys.exit(1)
+    elif args.input_json:
+        raw_json = args.input_json
 
+    if raw_json:
+        try:
+            payload = json.loads(raw_json)
             if isinstance(payload, dict):
-                semanas = payload.get("semanas", DEFAULT_WEEKS_2026)
+                if "semanas" in payload and isinstance(payload["semanas"], list):
+                    semanas = payload["semanas"][:300]
+                if "semanas_tl" in payload and isinstance(payload["semanas_tl"], list):
+                    semanas_tl = payload["semanas_tl"][:300]
                 if "base_p0" in payload:
                     args.base_p0 = float(payload["base_p0"])
                 if "cliente" in payload:
-                    args.cliente = str(payload["cliente"])
+                    args.cliente = str(payload["cliente"])[:120]
                 if "fase" in payload:
-                    args.fase = str(payload["fase"])
+                    args.fase = str(payload["fase"])[:120]
                 if "threshold" in payload:
                     args.threshold = float(payload["threshold"])
             elif isinstance(payload, list):
-                semanas = payload
+                semanas = payload[:300]
         except Exception as e:
             sys.stderr.write(f"Aviso ao ler input JSON: {e}. Usando dados padrão.\n")
 
@@ -863,7 +915,8 @@ def main():
         base_p0=args.base_p0,
         cliente=args.cliente,
         fase_contrato=args.fase,
-        threshold_pct=args.threshold
+        threshold_pct=args.threshold,
+        semanas_tl=semanas_tl,
     )
 
     if args.stdout:

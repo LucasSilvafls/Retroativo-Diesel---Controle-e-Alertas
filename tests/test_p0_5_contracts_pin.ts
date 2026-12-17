@@ -1,0 +1,308 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { beforeEach, describe, test } from 'node:test';
+import { NextRequest } from 'next/server';
+import { GET as getContracts, POST as postContracts } from '@/app/api/contracts/route';
+import {
+  ADMIN_SESSION_COOKIE,
+  hashAdminPinScrypt,
+  issueAdminSessionToken,
+  resetRateLimitsForTesting,
+} from '@/lib/adminSecurity';
+import { computeTariffMemory, INITIAL_CONTRACTS, type Contract } from '@/lib/contracts-data';
+import {
+  getServerAuditLogsSnapshot,
+  getServerContractConfigsSnapshot,
+  resetServerContractsForTesting,
+  validateAndNormalizeContractInput,
+} from '@/lib/contractsServer';
+
+describe('Task P0-5 — Proteção de Contratos no Backend via PIN, Fonte Única, Motor Unificado e Auditoria', () => {
+  beforeEach(() => {
+    resetRateLimitsForTesting();
+    resetServerContractsForTesting();
+    delete process.env.ALERT_ADMIN_PIN;
+    delete process.env.ALERT_ADMIN_PIN_HASH;
+    delete process.env.ADMIN_SESSION_SECRET;
+    delete process.env.CONTRACTS_REQUIRE_PIN_FOR_READ;
+  });
+
+  test('1. Bloqueia mutações contratuais (update/create/delete/reset) com HTTP 401 sem sessão PIN válida', async () => {
+    process.env.ALERT_ADMIN_PIN_HASH = hashAdminPinScrypt('847291');
+    process.env.ADMIN_SESSION_SECRET = 'segredo-sessao-contratos-p0-5-teste';
+
+    for (const action of ['update', 'create', 'delete', 'reset']) {
+      const req = new NextRequest('http://localhost:3000/api/contracts', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          host: 'localhost:3000',
+          origin: 'http://localhost:3000',
+        },
+        body: JSON.stringify({
+          action,
+          id: 'ct-eldorado-fase2',
+          contract: {
+            ...INITIAL_CONTRACTS[0],
+            id: 'ct-eldorado-fase2',
+            p0: 9.99,
+          },
+        }),
+      });
+      const res = await postContracts(req);
+      assert.equal(res.status, 401, `Ação "${action}" deveria exigir sessão PIN válida`);
+    }
+  });
+
+  test('2. Validação determinística server-side rejeita parâmetros negativos, absurdos ou datas invertidas com HTTP 400', async () => {
+    process.env.ALERT_ADMIN_PIN_HASH = hashAdminPinScrypt('847291');
+    process.env.ADMIN_SESSION_SECRET = 'segredo-sessao-contratos-p0-5-teste';
+    const session = issueAdminSessionToken();
+
+    assert.equal(
+      validateAndNormalizeContractInput({
+        client: 'Cliente Teste',
+        code: 'CT-01',
+        phase: 'Fase 1',
+        p0: -5,
+        w: 0.37,
+        th: 0.08,
+        prancha: 8.5,
+        plat: 6.1,
+      }).ok,
+      false
+    );
+    assert.equal(
+      validateAndNormalizeContractInput({
+        client: 'Cliente Teste',
+        code: 'CT-01',
+        phase: 'Fase 1',
+        p0: 55,
+        w: 0.37,
+        th: 0.08,
+        prancha: 8.5,
+        plat: 6.1,
+      }).ok,
+      false
+    );
+    assert.equal(
+      validateAndNormalizeContractInput({
+        client: 'Cliente Teste',
+        code: 'CT-01',
+        phase: 'Fase 1',
+        p0: 5.96,
+        w: 1.5,
+        th: 0.08,
+        prancha: 8.5,
+        plat: 6.1,
+      }).ok,
+      false
+    );
+    assert.equal(
+      validateAndNormalizeContractInput({
+        client: 'Cliente Teste',
+        code: 'CT-01',
+        phase: 'Fase 1',
+        vigStart: '2026-08-10',
+        vigEnd: '2026-07-01',
+        p0: 5.96,
+        w: 0.37,
+        th: 0.08,
+        prancha: 8.5,
+        plat: 6.1,
+      }).ok,
+      false
+    );
+
+    const badReq = new NextRequest('http://localhost:3000/api/contracts', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        host: 'localhost:3000',
+        origin: 'http://localhost:3000',
+        cookie: `${ADMIN_SESSION_COOKIE}=${session.token}`,
+      },
+      body: JSON.stringify({
+        action: 'update',
+        contract: {
+          id: 'ct-eldorado-fase2',
+          client: 'Eldorado Brasil',
+          code: 'CT-2023/0488-REV5',
+          phase: 'Fase 2',
+          p0: 0,
+          w: 0.3702,
+          th: 0.08,
+          prancha: 9.37,
+          plat: 6.63,
+        },
+      }),
+    });
+    const badRes = await postContracts(badReq);
+    assert.equal(badRes.status, 400);
+  });
+
+  test('3. Sessão PIN autorizada persiste mutações na fonte única (compartilhada com alertas) e grava trilha de auditoria com IP e diff', async () => {
+    process.env.ALERT_ADMIN_PIN_HASH = hashAdminPinScrypt('516273');
+    process.env.ADMIN_SESSION_SECRET = 'segredo-sessao-contratos-p0-5-teste';
+
+    // Login via verify-pin em /api/contracts
+    const loginReq = new NextRequest('http://localhost:3000/api/contracts', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        host: 'localhost:3000',
+        origin: 'http://localhost:3000',
+        'x-forwarded-for': '198.51.100.77',
+      },
+      body: JSON.stringify({ action: 'verify-pin', pin: '516273' }),
+    });
+    const loginRes = await postContracts(loginReq);
+    assert.equal(loginRes.status, 200);
+    const cookieHeader = loginRes.headers.get('set-cookie') || '';
+    const tokenMatch = cookieHeader.match(new RegExp(`${ADMIN_SESSION_COOKIE}=([^;]+)`));
+    assert.ok(tokenMatch?.[1], 'Cookie HttpOnly deve ser emitido');
+    const cookiePair = `${ADMIN_SESSION_COOKIE}=${tokenMatch![1]}`;
+
+    const initialTarget = getServerContractConfigsSnapshot()[0];
+    assert.ok(initialTarget?.id);
+    const originalP0 = initialTarget.baseP0;
+
+    // Atualização autorizada de parâmetros contratuais
+    const updateReq = new NextRequest('http://localhost:3000/api/contracts', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        host: 'localhost:3000',
+        origin: 'http://localhost:3000',
+        'x-forwarded-for': '198.51.100.77',
+        'user-agent': 'AuditTestSuite/1.0',
+        cookie: cookiePair,
+      },
+      body: JSON.stringify({
+        action: 'update',
+        operador: 'Diretoria Financeira',
+        contract: {
+          id: initialTarget.id,
+          client: initialTarget.client,
+          code: initialTarget.contractNumber,
+          shortCode: initialTarget.shortName || 'CT-AUDIT',
+          phase: initialTarget.phaseName || 'Fase Auditada',
+          vigStart: '2026-07-04',
+          vigEnd: '',
+          isVigenciaAtiva: true,
+          p0: 6.45,
+          p0Date: '15/07/2026',
+          w: 0.385,
+          th: 0.075,
+          triggerType: 'PONDERADO',
+          prancha: 9.85,
+          plat: 6.95,
+          fleetCount: 20,
+          monthlyKmPrancha: 45000,
+          monthlyKmPlat: 30000,
+        },
+      }),
+    });
+
+    const updateRes = await postContracts(updateReq);
+    assert.equal(updateRes.status, 200);
+    const updateJson = await updateRes.json();
+    assert.equal(updateJson.success, true);
+    assert.equal(updateJson.contract.p0, 6.45);
+    assert.equal(updateJson.contract.triggerType, 'PONDERADO');
+
+    // Verifica que a fonte única no servidor (consumida por alertsAutomation) foi atualizada
+    const afterConfigs = getServerContractConfigsSnapshot();
+    const updatedServerCfg = afterConfigs.find((c) => c.id === initialTarget.id);
+    assert.equal(updatedServerCfg?.baseP0, 6.45);
+    assert.equal(updatedServerCfg?.triggerType, 'PONDERADO');
+
+    // Verifica trilha de auditoria append-only
+    const logs = getServerAuditLogsSnapshot();
+    assert.equal(logs.length, 1);
+    assert.equal(logs[0].acao, 'ATUALIZAR_PARAMETROS');
+    assert.equal(logs[0].operador, 'Diretoria Financeira');
+    assert.equal(logs[0].ip_origem, '198.51.100.77');
+    assert.equal(logs[0].user_agent, 'AuditTestSuite/1.0');
+    assert.equal((logs[0].valores_anteriores as Record<string, unknown>)?.baseP0, originalP0);
+    assert.equal((logs[0].valores_novos as Record<string, unknown>)?.baseP0, 6.45);
+    assert.ok(logs[0].criado_em);
+  });
+
+  test('4. Mascaramento confidencial opcional (CONTRACTS_REQUIRE_PIN_FOR_READ=true) oculta clientes sem PIN e revela com sessão válida', async () => {
+    process.env.ALERT_ADMIN_PIN_HASH = hashAdminPinScrypt('918273');
+    process.env.ADMIN_SESSION_SECRET = 'segredo-sessao-contratos-p0-5-teste';
+    process.env.CONTRACTS_REQUIRE_PIN_FOR_READ = 'true';
+
+    const unauthRes = await getContracts(new NextRequest('http://localhost:3000/api/contracts'));
+    const unauthData = await unauthRes.json();
+    assert.equal(unauthData.authenticated, false);
+    assert.equal(unauthData.masked, true);
+    assert.ok(
+      unauthData.contracts.every((c: Contract) => c.client.startsWith('Cliente Corporativo #')),
+      'Nomes comerciais confidenciais devem estar mascarados sem PIN'
+    );
+
+    const session = issueAdminSessionToken();
+    const authRes = await getContracts(
+      new NextRequest('http://localhost:3000/api/contracts', {
+        headers: { cookie: `${ADMIN_SESSION_COOKIE}=${session.token}` },
+      })
+    );
+    const authData = await authRes.json();
+    assert.equal(authData.authenticated, true);
+    assert.equal(authData.masked, false);
+    assert.ok(
+      authData.contracts.some((c: Contract) => !c.client.startsWith('Cliente Corporativo #')),
+      'Nomes comerciais reais devem ser exibidos quando autenticado por PIN'
+    );
+  });
+
+  test('5. Motor paramétrico unificado computeTariffMemory suporta triggerType (BRUTO vs PONDERADO) e customMultiplier', () => {
+    const baseContract: Contract = {
+      ...INITIAL_CONTRACTS[0],
+      p0: 5.96,
+      w: 0.3702,
+      th: 0.08,
+      prancha: 8.62,
+      plat: 6.1,
+    };
+
+    // P1 = 6.50 -> Variação bruta +9.06% (>= 8%), impacto ponderado +3.35% (< 8%)
+    const calcBruto = computeTariffMemory({ ...baseContract, triggerType: 'BRUTO' }, 6.5);
+    const calcPonderado = computeTariffMemory({ ...baseContract, triggerType: 'PONDERADO' }, 6.5);
+    assert.equal(calcBruto.trig, true, 'Gatilho BRUTO deve disparar com +9.06% >= 8%');
+    assert.equal(calcPonderado.trig, false, 'Gatilho PONDERADO não deve disparar com +3.35% < 8%');
+
+    // customMultiplier homologado (ex.: 1.0872 -> Prancha 9.37 e Plataforma 6.63)
+    const calcCustom = computeTariffMemory(
+      { ...baseContract, triggerType: 'BRUTO', customMultiplier: 1.0872 },
+      7.26
+    );
+    assert.equal(calcCustom.mult, 1.0872);
+    assert.equal(calcCustom.rp, 9.37);
+    assert.equal(calcCustom.rl, 6.63);
+    assert.equal(calcCustom.trig, true);
+  });
+
+  test('6. Bundle cliente ativo não importa carteira comercial estática (contractsData)', () => {
+    const rootDir = path.resolve(process.cwd());
+    const activeClientFiles = [
+      'components/WorkspaceApp.tsx',
+      'components/ContractsView.tsx',
+      'components/AlertsView.tsx',
+      'lib/storage.ts',
+      'lib/contracts-data.ts',
+    ];
+
+    for (const rel of activeClientFiles) {
+      const content = fs.readFileSync(path.join(rootDir, rel), 'utf8');
+      assert.equal(
+        /from\s+['"][^'"]*contractsData['"]/.test(content),
+        false,
+        `O módulo cliente ${rel} não deve importar contractsData diretamente`
+      );
+    }
+  });
+});

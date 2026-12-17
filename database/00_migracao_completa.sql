@@ -110,7 +110,12 @@ ALTER TABLE public.historico_anp ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.historico_reajustes ENABLE ROW LEVEL SECURITY;
 
 CREATE OR REPLACE FUNCTION public.get_current_user_role()
-RETURNS VARCHAR AS $$
+RETURNS VARCHAR
+LANGUAGE plpgsql
+SECURITY DEFINER
+STABLE
+SET search_path = public, pg_temp
+AS $$
 DECLARE
     v_role VARCHAR;
 BEGIN
@@ -124,43 +129,76 @@ BEGIN
 
     RETURN COALESCE(v_role, 'ANALISTA');
 END;
-$$ LANGUAGE plpgsql SECURITY DEFINER STABLE;
+$$;
 
 CREATE OR REPLACE FUNCTION public.handle_novo_usuario()
-RETURNS TRIGGER AS $$
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
 BEGIN
     INSERT INTO public.perfis_usuario (id, nome, email, perfil)
     VALUES (
         NEW.id,
-        COALESCE(NEW.raw_user_meta_data->>'nome', split_part(NEW.email, '@', 1)),
+        LEFT(COALESCE(NEW.raw_user_meta_data->>'nome', split_part(NEW.email, '@', 1)), 255),
         NEW.email,
-        COALESCE(NEW.raw_user_meta_data->>'perfil', 'ANALISTA')
+        'ANALISTA'
     )
     ON CONFLICT (id) DO UPDATE
     SET email = EXCLUDED.email;
     RETURN NEW;
 END;
-$$ LANGUAGE plpgsql SECURITY DEFINER;
+$$;
 
 DROP TRIGGER IF EXISTS tr_on_auth_user_created ON auth.users;
 CREATE TRIGGER tr_on_auth_user_created
     AFTER INSERT ON auth.users
     FOR EACH ROW EXECUTE FUNCTION public.handle_novo_usuario();
 
+CREATE OR REPLACE FUNCTION public.prevent_role_self_escalation()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+BEGIN
+    IF (NEW.perfil IS DISTINCT FROM OLD.perfil) AND (public.get_current_user_role() <> 'ADMIN') THEN
+        RAISE EXCEPTION 'Acesso negado: apenas administradores podem alterar o perfil de acesso.';
+    END IF;
+    IF (NEW.email IS DISTINCT FROM OLD.email) AND (public.get_current_user_role() <> 'ADMIN') THEN
+        RAISE EXCEPTION 'Acesso negado: alteração direta de e-mail não permitida.';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS tr_prevent_role_self_escalation ON public.perfis_usuario;
+CREATE TRIGGER tr_prevent_role_self_escalation
+    BEFORE UPDATE ON public.perfis_usuario
+    FOR EACH ROW EXECUTE FUNCTION public.prevent_role_self_escalation();
+
 -- Políticas RLS
 DROP POLICY IF EXISTS "Perfis: leitura por autenticados" ON public.perfis_usuario;
-CREATE POLICY "Perfis: leitura por autenticados" ON public.perfis_usuario FOR SELECT TO authenticated USING (TRUE);
+CREATE POLICY "Perfis: leitura propria ou gestor/admin" ON public.perfis_usuario FOR SELECT TO authenticated
+USING (auth.uid() = id OR public.get_current_user_role() IN ('GESTOR', 'ADMIN'));
 
 DROP POLICY IF EXISTS "Perfis: auto-atualização ou admin" ON public.perfis_usuario;
-CREATE POLICY "Perfis: auto-atualização ou admin" ON public.perfis_usuario FOR UPDATE TO authenticated 
+CREATE POLICY "Perfis: auto-atualização sem mudar perfil ou admin" ON public.perfis_usuario FOR UPDATE TO authenticated
 USING (auth.uid() = id OR public.get_current_user_role() = 'ADMIN')
-WITH CHECK (auth.uid() = id OR public.get_current_user_role() = 'ADMIN');
+WITH CHECK (
+    public.get_current_user_role() = 'ADMIN'
+    OR (
+        auth.uid() = id
+        AND perfil = (SELECT pu.perfil FROM public.perfis_usuario pu WHERE pu.id = auth.uid())
+    )
+);
 
 DROP POLICY IF EXISTS "Clientes: leitura para autenticados" ON public.clientes;
 CREATE POLICY "Clientes: leitura para autenticados" ON public.clientes FOR SELECT TO authenticated USING (TRUE);
 
 DROP POLICY IF EXISTS "Clientes: modificação restrita a Gestor/Admin" ON public.clientes;
-CREATE POLICY "Clientes: modificação restrita a Gestor/Admin" ON public.clientes FOR ALL TO authenticated 
+CREATE POLICY "Clientes: modificação restrita a Gestor/Admin" ON public.clientes FOR ALL TO authenticated
 USING (public.get_current_user_role() IN ('GESTOR', 'ADMIN'))
 WITH CHECK (public.get_current_user_role() IN ('GESTOR', 'ADMIN'));
 
@@ -168,7 +206,7 @@ DROP POLICY IF EXISTS "Contratos: leitura para autenticados" ON public.contratos
 CREATE POLICY "Contratos: leitura para autenticados" ON public.contratos FOR SELECT TO authenticated USING (TRUE);
 
 DROP POLICY IF EXISTS "Contratos: modificação restrita a Gestor/Admin" ON public.contratos;
-CREATE POLICY "Contratos: modificação restrita a Gestor/Admin" ON public.contratos FOR ALL TO authenticated 
+CREATE POLICY "Contratos: modificação restrita a Gestor/Admin" ON public.contratos FOR ALL TO authenticated
 USING (public.get_current_user_role() IN ('GESTOR', 'ADMIN'))
 WITH CHECK (public.get_current_user_role() IN ('GESTOR', 'ADMIN'));
 
@@ -176,21 +214,25 @@ DROP POLICY IF EXISTS "Serviços: leitura para autenticados" ON public.servicos_
 CREATE POLICY "Serviços: leitura para autenticados" ON public.servicos_contrato FOR SELECT TO authenticated USING (TRUE);
 
 DROP POLICY IF EXISTS "Serviços: modificação restrita a Gestor/Admin" ON public.servicos_contrato;
-CREATE POLICY "Serviços: modificação restrita a Gestor/Admin" ON public.servicos_contrato FOR ALL TO authenticated 
+CREATE POLICY "Serviços: modificação restrita a Gestor/Admin" ON public.servicos_contrato FOR ALL TO authenticated
 USING (public.get_current_user_role() IN ('GESTOR', 'ADMIN'))
 WITH CHECK (public.get_current_user_role() IN ('GESTOR', 'ADMIN'));
 
 DROP POLICY IF EXISTS "ANP: leitura pública para autenticados" ON public.historico_anp;
-CREATE POLICY "ANP: leitura pública para autenticados" ON public.historico_anp FOR SELECT TO authenticated USING (TRUE);
+DROP POLICY IF EXISTS "ANP: leitura pública oficial" ON public.historico_anp;
+CREATE POLICY "ANP: leitura pública oficial" ON public.historico_anp FOR SELECT TO anon, authenticated USING (TRUE);
 
 DROP POLICY IF EXISTS "ANP: inserção e atualização permitida" ON public.historico_anp;
-CREATE POLICY "ANP: inserção e atualização permitida" ON public.historico_anp FOR INSERT TO authenticated WITH CHECK (TRUE);
+DROP POLICY IF EXISTS "ANP: escrita restrita a Admin" ON public.historico_anp;
+CREATE POLICY "ANP: escrita restrita a Admin" ON public.historico_anp FOR ALL TO authenticated
+USING (public.get_current_user_role() = 'ADMIN')
+WITH CHECK (public.get_current_user_role() = 'ADMIN');
 
 DROP POLICY IF EXISTS "Reajustes: leitura para autenticados" ON public.historico_reajustes;
 CREATE POLICY "Reajustes: leitura para autenticados" ON public.historico_reajustes FOR SELECT TO authenticated USING (TRUE);
 
 DROP POLICY IF EXISTS "Reajustes: homologação restrita a Gestor/Admin" ON public.historico_reajustes;
-CREATE POLICY "Reajustes: homologação restrita a Gestor/Admin" ON public.historico_reajustes FOR INSERT TO authenticated 
+CREATE POLICY "Reajustes: homologação restrita a Gestor/Admin" ON public.historico_reajustes FOR INSERT TO authenticated
 WITH CHECK (public.get_current_user_role() IN ('GESTOR', 'ADMIN'));
 
 -- ####################################################################
@@ -198,12 +240,15 @@ WITH CHECK (public.get_current_user_role() IN ('GESTOR', 'ADMIN'));
 -- ####################################################################
 
 CREATE OR REPLACE FUNCTION public.set_atualizado_em()
-RETURNS TRIGGER AS $$
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SET search_path = public, pg_temp
+AS $$
 BEGIN
     NEW.atualizado_em = NOW();
     RETURN NEW;
 END;
-$$ LANGUAGE plpgsql;
+$$;
 
 DROP TRIGGER IF EXISTS tr_contratos_atualizado_em ON public.contratos;
 CREATE TRIGGER tr_contratos_atualizado_em
@@ -215,20 +260,38 @@ CREATE TRIGGER tr_perfis_atualizado_em
     BEFORE UPDATE ON public.perfis_usuario
     FOR EACH ROW EXECUTE FUNCTION public.set_atualizado_em();
 
+ALTER TABLE public.contratos
+ADD COLUMN IF NOT EXISTS municipio_anp VARCHAR(100) DEFAULT 'MATO GROSSO DO SUL (ESTADO)';
+
+ALTER TABLE public.historico_anp
+ADD COLUMN IF NOT EXISTS municipio VARCHAR(100) DEFAULT 'MATO GROSSO DO SUL (ESTADO)';
+
 -- View do Painel de Monitoramento de Gatilhos em Tempo Real
-CREATE OR REPLACE VIEW public.vw_painel_gatilhos AS
+CREATE OR REPLACE VIEW public.vw_painel_gatilhos
+WITH (security_invoker = true)
+AS
 WITH ultima_anp AS (
-    SELECT DISTINCT ON (estado, produto)
+    SELECT DISTINCT ON (
         estado,
+        COALESCE(NULLIF(municipio, ''), 'MATO GROSSO DO SUL (ESTADO)'),
+        produto
+    )
+        estado,
+        COALESCE(NULLIF(municipio, ''), 'MATO GROSSO DO SUL (ESTADO)') AS municipio_norm,
         produto,
         data_inicio_semana,
         data_fim_semana,
         preco_medio_revenda,
         criado_em
     FROM public.historico_anp
-    ORDER BY estado, produto, data_fim_semana DESC
+    ORDER BY
+        estado,
+        COALESCE(NULLIF(municipio, ''), 'MATO GROSSO DO SUL (ESTADO)'),
+        produto,
+        data_fim_semana DESC,
+        criado_em DESC
 )
-SELECT 
+SELECT
     c.id AS contrato_id,
     c.codigo_contrato,
     c.objeto,
@@ -236,6 +299,7 @@ SELECT
     cl.nome_fantasia AS cliente_nome,
     cl.razao_social AS cliente_razao_social,
     c.estado_anp,
+    COALESCE(c.municipio_anp, 'MATO GROSSO DO SUL (ESTADO)') AS municipio_anp,
     c.produto_anp,
     c.peso_diesel,
     c.tipo_gatilho,
@@ -246,38 +310,38 @@ SELECT
     anp.data_inicio_semana AS semana_anp_inicio,
     anp.data_fim_semana AS semana_anp_fim,
     ROUND(
-        CASE 
-            WHEN c.preco_base_p0 > 0 THEN ((COALESCE(anp.preco_medio_revenda, c.preco_base_p0) - c.preco_base_p0) / c.preco_base_p0) * 100 
-            ELSE 0 
-        END, 
+        CASE
+            WHEN c.preco_base_p0 > 0 THEN ((COALESCE(anp.preco_medio_revenda, c.preco_base_p0) - c.preco_base_p0) / c.preco_base_p0) * 100
+            ELSE 0
+        END,
         4
     ) AS variacao_diesel_bruta_perc,
     ROUND(
-        CASE 
-            WHEN c.preco_base_p0 > 0 THEN (((COALESCE(anp.preco_medio_revenda, c.preco_base_p0) - c.preco_base_p0) / c.preco_base_p0) * 100) * c.peso_diesel 
-            ELSE 0 
-        END, 
+        CASE
+            WHEN c.preco_base_p0 > 0 THEN (((COALESCE(anp.preco_medio_revenda, c.preco_base_p0) - c.preco_base_p0) / c.preco_base_p0) * 100) * c.peso_diesel
+            ELSE 0
+        END,
         4
     ) AS impacto_ponderado_perc,
     ROUND(
         1 + (
-            CASE 
-                WHEN c.preco_base_p0 > 0 THEN ((((COALESCE(anp.preco_medio_revenda, c.preco_base_p0) - c.preco_base_p0) / c.preco_base_p0) * 100) * c.peso_diesel) / 100 
-                ELSE 0 
+            CASE
+                WHEN c.preco_base_p0 > 0 THEN ((((COALESCE(anp.preco_medio_revenda, c.preco_base_p0) - c.preco_base_p0) / c.preco_base_p0) * 100) * c.peso_diesel) / 100
+                ELSE 0
             END
-        ), 
+        ),
         4
     ) AS fator_atualizacao_sugerido,
-    CASE 
-        WHEN c.tipo_gatilho = 'BRUTO' THEN 
+    CASE
+        WHEN c.tipo_gatilho = 'BRUTO' THEN
             ROUND(((COALESCE(anp.preco_medio_revenda, c.preco_base_p0) - c.preco_base_p0) / c.preco_base_p0) * 100, 4) >= c.percentual_gatilho
-        ELSE 
+        ELSE
             ROUND((((COALESCE(anp.preco_medio_revenda, c.preco_base_p0) - c.preco_base_p0) / c.preco_base_p0) * 100) * c.peso_diesel, 4) >= c.percentual_gatilho
     END AS gatilho_disparado,
-    CASE 
+    CASE
         WHEN (
             (c.tipo_gatilho = 'BRUTO' AND ROUND(((COALESCE(anp.preco_medio_revenda, c.preco_base_p0) - c.preco_base_p0) / c.preco_base_p0) * 100, 4) >= c.percentual_gatilho)
-            OR 
+            OR
             (c.tipo_gatilho = 'PONDERADO' AND ROUND((((COALESCE(anp.preco_medio_revenda, c.preco_base_p0) - c.preco_base_p0) / c.preco_base_p0) * 100) * c.peso_diesel, 4) >= c.percentual_gatilho)
         ) THEN 'APTO_REAJUSTE'
         WHEN ROUND(((COALESCE(anp.preco_medio_revenda, c.preco_base_p0) - c.preco_base_p0) / c.preco_base_p0) * 100, 4) <= -c.percentual_gatilho THEN 'REVISAO_PARA_BAIXO'
@@ -287,13 +351,19 @@ SELECT
     c.atualizado_em
 FROM public.contratos c
 JOIN public.clientes cl ON cl.id = c.cliente_id
-LEFT JOIN ultima_anp anp ON (anp.estado = c.estado_anp OR (c.estado_anp = 'MS' AND anp.estado = 'MATO GROSSO DO SUL')) 
-                       AND (anp.produto = c.produto_anp OR (c.produto_anp = 'OLEO DIESEL S10' AND anp.produto = 'OLEO DIESEL S10'))
+LEFT JOIN ultima_anp anp
+    ON (anp.estado = c.estado_anp OR (c.estado_anp = 'MS' AND anp.estado = 'MATO GROSSO DO SUL'))
+   AND anp.municipio_norm = COALESCE(NULLIF(c.municipio_anp, ''), 'MATO GROSSO DO SUL (ESTADO)')
+   AND anp.produto = c.produto_anp
 WHERE c.ativo = TRUE;
 
+REVOKE ALL ON public.vw_painel_gatilhos FROM anon;
+
 -- View Histórico Detalhado de Reajustes
-CREATE OR REPLACE VIEW public.vw_historico_reajustes_detalhado AS
-SELECT 
+CREATE OR REPLACE VIEW public.vw_historico_reajustes_detalhado
+WITH (security_invoker = true)
+AS
+SELECT
     hr.id AS reajuste_id,
     c.id AS contrato_id,
     c.codigo_contrato,
@@ -316,6 +386,8 @@ JOIN public.clientes cl ON cl.id = c.cliente_id
 LEFT JOIN public.perfis_usuario pu ON pu.id = hr.aprovado_por_usuario_id
 ORDER BY hr.homologado_em DESC;
 
+REVOKE ALL ON public.vw_historico_reajustes_detalhado FROM anon;
+
 -- Função Transacional de Homologação de Reajuste
 CREATE OR REPLACE FUNCTION public.fn_homologar_reajuste(
     p_contrato_id UUID,
@@ -325,7 +397,11 @@ CREATE OR REPLACE FUNCTION public.fn_homologar_reajuste(
     p_observacoes TEXT DEFAULT NULL,
     p_fator_multiplicador_customizado NUMERIC DEFAULT NULL
 )
-RETURNS JSONB AS $$
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
 DECLARE
     v_contrato RECORD;
     v_p0 NUMERIC;
@@ -340,22 +416,41 @@ BEGIN
         RAISE EXCEPTION 'Acesso negado: apenas usuários com perfil GESTOR ou ADMIN podem homologar reajustes.';
     END IF;
 
-    SELECT * INTO v_contrato 
-    FROM public.contratos 
-    WHERE id = p_contrato_id AND ativo = TRUE;
+    IF p_p1_homologado IS NULL OR p_p1_homologado <= 0 OR p_p1_homologado > 50 THEN
+        RAISE EXCEPTION 'Preço P1 homologado fora dos limites válidos (0 < P1 <= 50): %', p_p1_homologado;
+    END IF;
+
+    IF p_fator_multiplicador_customizado IS NOT NULL
+       AND (p_fator_multiplicador_customizado <= 0.5 OR p_fator_multiplicador_customizado > 3.0) THEN
+        RAISE EXCEPTION 'Fator multiplicador customizado fora dos limites seguros (0.5 < fator <= 3.0): %', p_fator_multiplicador_customizado;
+    END IF;
+
+    SELECT * INTO v_contrato
+    FROM public.contratos
+    WHERE id = p_contrato_id AND ativo = TRUE
+    FOR UPDATE;
 
     IF NOT FOUND THEN
         RAISE EXCEPTION 'Contrato não encontrado ou inativo (ID: %)', p_contrato_id;
     END IF;
 
+    PERFORM 1
+    FROM public.servicos_contrato
+    WHERE contrato_id = p_contrato_id
+    FOR UPDATE;
+
     v_p0 := v_contrato.preco_base_p0;
     v_peso := v_contrato.peso_diesel;
+
+    IF v_p0 <= 0 THEN
+        RAISE EXCEPTION 'Preço base P0 do contrato está inválido: %', v_p0;
+    END IF;
 
     v_var_bruta := ROUND(((p_p1_homologado - v_p0) / v_p0) * 100, 4);
     v_impacto := ROUND(v_var_bruta * v_peso, 4);
 
-    IF p_fator_multiplicador_customizado IS NOT NULL AND p_fator_multiplicador_customizado > 0 THEN
-        v_fator := p_fator_multiplicador_customizado;
+    IF p_fator_multiplicador_customizado IS NOT NULL THEN
+        v_fator := ROUND(p_fator_multiplicador_customizado, 4);
     ELSE
         v_fator := ROUND(1 + (v_impacto / 100), 4);
     END IF;
@@ -381,19 +476,19 @@ BEGIN
         p_data_corte_anp,
         p_data_vigencia_nova,
         auth.uid(),
-        p_observacoes
+        LEFT(p_observacoes, 2000)
     ) RETURNING id INTO v_reajuste_id;
 
     UPDATE public.servicos_contrato
-    SET 
-        tarifa_vigente = ROUND(tarifa_vigente * v_fator, 4),
+    SET
+        tarifa_vigente = ROUND(tarifa_vigente * v_fator, 2),
         vigencia_inicio = p_data_vigencia_nova
     WHERE contrato_id = p_contrato_id;
-    
+
     GET DIAGNOSTICS v_servicos_atualizados = ROW_COUNT;
 
     UPDATE public.contratos
-    SET 
+    SET
         preco_base_p0 = p_p1_homologado,
         data_base_p0 = p_data_corte_anp,
         atualizado_em = NOW()
@@ -412,7 +507,7 @@ BEGIN
         'nova_vigencia', p_data_vigencia_nova
     );
 END;
-$$ LANGUAGE plpgsql SECURITY DEFINER;
+$$;
 
 -- ####################################################################
 -- PARTE 4: SEEDS DE CLIENTE, CONTRATO E SÉRIE HISTÓRICA OFICIAL

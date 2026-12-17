@@ -4,12 +4,15 @@
 
 -- 1. Trigger para Atualização Automática de 'atualizado_em'
 CREATE OR REPLACE FUNCTION public.set_atualizado_em()
-RETURNS TRIGGER AS $$
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SET search_path = public, pg_temp
+AS $$
 BEGIN
     NEW.atualizado_em = NOW();
     RETURN NEW;
 END;
-$$ LANGUAGE plpgsql;
+$$;
 
 DROP TRIGGER IF EXISTS tr_contratos_atualizado_em ON public.contratos;
 CREATE TRIGGER tr_contratos_atualizado_em
@@ -21,20 +24,36 @@ CREATE TRIGGER tr_perfis_atualizado_em
     BEFORE UPDATE ON public.perfis_usuario
     FOR EACH ROW EXECUTE FUNCTION public.set_atualizado_em();
 
--- 2. View do Painel de Monitoramento de Gatilhos em Tempo Real
-CREATE OR REPLACE VIEW public.vw_painel_gatilhos AS
+-- Garante coluna de escopo municipal no contrato para join determinístico com historico_anp
+ALTER TABLE public.contratos
+ADD COLUMN IF NOT EXISTS municipio_anp VARCHAR(100) DEFAULT 'MATO GROSSO DO SUL (ESTADO)';
+
+-- 2. View do Painel de Monitoramento de Gatilhos em Tempo Real (security_invoker = true)
+CREATE OR REPLACE VIEW public.vw_painel_gatilhos
+WITH (security_invoker = true)
+AS
 WITH ultima_anp AS (
-    SELECT DISTINCT ON (estado, produto)
+    SELECT DISTINCT ON (
         estado,
+        COALESCE(NULLIF(municipio, ''), 'MATO GROSSO DO SUL (ESTADO)'),
+        produto
+    )
+        estado,
+        COALESCE(NULLIF(municipio, ''), 'MATO GROSSO DO SUL (ESTADO)') AS municipio_norm,
         produto,
         data_inicio_semana,
         data_fim_semana,
         preco_medio_revenda,
         criado_em
     FROM public.historico_anp
-    ORDER BY estado, produto, data_fim_semana DESC
+    ORDER BY
+        estado,
+        COALESCE(NULLIF(municipio, ''), 'MATO GROSSO DO SUL (ESTADO)'),
+        produto,
+        data_fim_semana DESC,
+        criado_em DESC
 )
-SELECT 
+SELECT
     c.id AS contrato_id,
     c.codigo_contrato,
     c.objeto,
@@ -42,6 +61,7 @@ SELECT
     cl.nome_fantasia AS cliente_nome,
     cl.razao_social AS cliente_razao_social,
     c.estado_anp,
+    COALESCE(c.municipio_anp, 'MATO GROSSO DO SUL (ESTADO)') AS municipio_anp,
     c.produto_anp,
     c.peso_diesel,
     c.tipo_gatilho,
@@ -51,44 +71,39 @@ SELECT
     COALESCE(anp.preco_medio_revenda, c.preco_base_p0) AS preco_atual_p1,
     anp.data_inicio_semana AS semana_anp_inicio,
     anp.data_fim_semana AS semana_anp_fim,
-    -- Variação Bruta do Diesel (%)
     ROUND(
-        CASE 
-            WHEN c.preco_base_p0 > 0 THEN ((COALESCE(anp.preco_medio_revenda, c.preco_base_p0) - c.preco_base_p0) / c.preco_base_p0) * 100 
-            ELSE 0 
-        END, 
+        CASE
+            WHEN c.preco_base_p0 > 0 THEN ((COALESCE(anp.preco_medio_revenda, c.preco_base_p0) - c.preco_base_p0) / c.preco_base_p0) * 100
+            ELSE 0
+        END,
         4
     ) AS variacao_diesel_bruta_perc,
-    -- Impacto Ponderado na Tarifa (%)
     ROUND(
-        CASE 
-            WHEN c.preco_base_p0 > 0 THEN (((COALESCE(anp.preco_medio_revenda, c.preco_base_p0) - c.preco_base_p0) / c.preco_base_p0) * 100) * c.peso_diesel 
-            ELSE 0 
-        END, 
+        CASE
+            WHEN c.preco_base_p0 > 0 THEN (((COALESCE(anp.preco_medio_revenda, c.preco_base_p0) - c.preco_base_p0) / c.preco_base_p0) * 100) * c.peso_diesel
+            ELSE 0
+        END,
         4
     ) AS impacto_ponderado_perc,
-    -- Fator de Atualização Sugerido
     ROUND(
         1 + (
-            CASE 
-                WHEN c.preco_base_p0 > 0 THEN ((((COALESCE(anp.preco_medio_revenda, c.preco_base_p0) - c.preco_base_p0) / c.preco_base_p0) * 100) * c.peso_diesel) / 100 
-                ELSE 0 
+            CASE
+                WHEN c.preco_base_p0 > 0 THEN ((((COALESCE(anp.preco_medio_revenda, c.preco_base_p0) - c.preco_base_p0) / c.preco_base_p0) * 100) * c.peso_diesel) / 100
+                ELSE 0
             END
-        ), 
+        ),
         4
     ) AS fator_atualizacao_sugerido,
-    -- Gatilho Atingido (Booleano)
-    CASE 
-        WHEN c.tipo_gatilho = 'BRUTO' THEN 
+    CASE
+        WHEN c.tipo_gatilho = 'BRUTO' THEN
             ROUND(((COALESCE(anp.preco_medio_revenda, c.preco_base_p0) - c.preco_base_p0) / c.preco_base_p0) * 100, 4) >= c.percentual_gatilho
-        ELSE 
+        ELSE
             ROUND((((COALESCE(anp.preco_medio_revenda, c.preco_base_p0) - c.preco_base_p0) / c.preco_base_p0) * 100) * c.peso_diesel, 4) >= c.percentual_gatilho
     END AS gatilho_disparado,
-    -- Status do Gatilho
-    CASE 
+    CASE
         WHEN (
             (c.tipo_gatilho = 'BRUTO' AND ROUND(((COALESCE(anp.preco_medio_revenda, c.preco_base_p0) - c.preco_base_p0) / c.preco_base_p0) * 100, 4) >= c.percentual_gatilho)
-            OR 
+            OR
             (c.tipo_gatilho = 'PONDERADO' AND ROUND((((COALESCE(anp.preco_medio_revenda, c.preco_base_p0) - c.preco_base_p0) / c.preco_base_p0) * 100) * c.peso_diesel, 4) >= c.percentual_gatilho)
         ) THEN 'APTO_REAJUSTE'
         WHEN ROUND(((COALESCE(anp.preco_medio_revenda, c.preco_base_p0) - c.preco_base_p0) / c.preco_base_p0) * 100, 4) <= -c.percentual_gatilho THEN 'REVISAO_PARA_BAIXO'
@@ -98,13 +113,19 @@ SELECT
     c.atualizado_em
 FROM public.contratos c
 JOIN public.clientes cl ON cl.id = c.cliente_id
-LEFT JOIN ultima_anp anp ON (anp.estado = c.estado_anp OR (c.estado_anp = 'MS' AND anp.estado = 'MATO GROSSO DO SUL')) 
-                       AND (anp.produto = c.produto_anp OR (c.produto_anp = 'OLEO DIESEL S10' AND anp.produto = 'OLEO DIESEL S10'))
+LEFT JOIN ultima_anp anp
+    ON (anp.estado = c.estado_anp OR (c.estado_anp = 'MS' AND anp.estado = 'MATO GROSSO DO SUL'))
+   AND anp.municipio_norm = COALESCE(NULLIF(c.municipio_anp, ''), 'MATO GROSSO DO SUL (ESTADO)')
+   AND anp.produto = c.produto_anp
 WHERE c.ativo = TRUE;
 
--- 3. View Histórico Detalhado de Reajustes
-CREATE OR REPLACE VIEW public.vw_historico_reajustes_detalhado AS
-SELECT 
+REVOKE ALL ON public.vw_painel_gatilhos FROM anon;
+
+-- 3. View Histórico Detalhado de Reajustes (security_invoker = true)
+CREATE OR REPLACE VIEW public.vw_historico_reajustes_detalhado
+WITH (security_invoker = true)
+AS
+SELECT
     hr.id AS reajuste_id,
     c.id AS contrato_id,
     c.codigo_contrato,
@@ -127,7 +148,9 @@ JOIN public.clientes cl ON cl.id = c.cliente_id
 LEFT JOIN public.perfis_usuario pu ON pu.id = hr.aprovado_por_usuario_id
 ORDER BY hr.homologado_em DESC;
 
--- 4. Função Transacional de Homologação de Reajuste (fn_homologar_reajuste)
+REVOKE ALL ON public.vw_historico_reajustes_detalhado FROM anon;
+
+-- 4. Função Transacional de Homologação com Lock FOR UPDATE e Validação de Limites
 CREATE OR REPLACE FUNCTION public.fn_homologar_reajuste(
     p_contrato_id UUID,
     p_p1_homologado NUMERIC,
@@ -136,7 +159,11 @@ CREATE OR REPLACE FUNCTION public.fn_homologar_reajuste(
     p_observacoes TEXT DEFAULT NULL,
     p_fator_multiplicador_customizado NUMERIC DEFAULT NULL
 )
-RETURNS JSONB AS $$
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
 DECLARE
     v_contrato RECORD;
     v_p0 NUMERIC;
@@ -152,29 +179,49 @@ BEGIN
         RAISE EXCEPTION 'Acesso negado: apenas usuários com perfil GESTOR ou ADMIN podem homologar reajustes.';
     END IF;
 
-    -- 2. Buscar contrato ativo
-    SELECT * INTO v_contrato 
-    FROM public.contratos 
-    WHERE id = p_contrato_id AND ativo = TRUE;
+    -- 2. Validar limites de negócio de entrada
+    IF p_p1_homologado IS NULL OR p_p1_homologado <= 0 OR p_p1_homologado > 50 THEN
+        RAISE EXCEPTION 'Preço P1 homologado fora dos limites válidos (0 < P1 <= 50): %', p_p1_homologado;
+    END IF;
+
+    IF p_fator_multiplicador_customizado IS NOT NULL
+       AND (p_fator_multiplicador_customizado <= 0.5 OR p_fator_multiplicador_customizado > 3.0) THEN
+        RAISE EXCEPTION 'Fator multiplicador customizado fora dos limites seguros (0.5 < fator <= 3.0): %', p_fator_multiplicador_customizado;
+    END IF;
+
+    -- 3. Buscar e bloquear (FOR UPDATE) contrato ativo e serviços contra race conditions
+    SELECT * INTO v_contrato
+    FROM public.contratos
+    WHERE id = p_contrato_id AND ativo = TRUE
+    FOR UPDATE;
 
     IF NOT FOUND THEN
         RAISE EXCEPTION 'Contrato não encontrado ou inativo (ID: %)', p_contrato_id;
     END IF;
 
+    PERFORM 1
+    FROM public.servicos_contrato
+    WHERE contrato_id = p_contrato_id
+    FOR UPDATE;
+
     v_p0 := v_contrato.preco_base_p0;
     v_peso := v_contrato.peso_diesel;
 
-    -- 3. Calcular variações
+    IF v_p0 <= 0 THEN
+        RAISE EXCEPTION 'Preço base P0 do contrato está inválido: %', v_p0;
+    END IF;
+
+    -- 4. Calcular variações
     v_var_bruta := ROUND(((p_p1_homologado - v_p0) / v_p0) * 100, 4);
     v_impacto := ROUND(v_var_bruta * v_peso, 4);
 
-    IF p_fator_multiplicador_customizado IS NOT NULL AND p_fator_multiplicador_customizado > 0 THEN
-        v_fator := p_fator_multiplicador_customizado;
+    IF p_fator_multiplicador_customizado IS NOT NULL THEN
+        v_fator := ROUND(p_fator_multiplicador_customizado, 4);
     ELSE
         v_fator := ROUND(1 + (v_impacto / 100), 4);
     END IF;
 
-    -- 4. Inserir no histórico de reajustes
+    -- 5. Inserir no histórico de reajustes
     INSERT INTO public.historico_reajustes (
         contrato_id,
         p0_anterior,
@@ -196,27 +243,26 @@ BEGIN
         p_data_corte_anp,
         p_data_vigencia_nova,
         auth.uid(),
-        p_observacoes
+        LEFT(p_observacoes, 2000)
     ) RETURNING id INTO v_reajuste_id;
 
-    -- 5. Atualizar tarifas vigentes dos serviços
+    -- 6. Atualizar tarifas vigentes dos serviços (arredondamento canônico de 2 casas R$/km)
     UPDATE public.servicos_contrato
-    SET 
-        tarifa_vigente = ROUND(tarifa_vigente * v_fator, 4),
+    SET
+        tarifa_vigente = ROUND(tarifa_vigente * v_fator, 2),
         vigencia_inicio = p_data_vigencia_nova
     WHERE contrato_id = p_contrato_id;
-    
+
     GET DIAGNOSTICS v_servicos_atualizados = ROW_COUNT;
 
-    -- 6. Atualizar data-base e preço-base do contrato (virada dinâmica P0 -> P1)
+    -- 7. Atualizar data-base e preço-base do contrato (virada atômica P0 -> P1)
     UPDATE public.contratos
-    SET 
+    SET
         preco_base_p0 = p_p1_homologado,
         data_base_p0 = p_data_corte_anp,
         atualizado_em = NOW()
     WHERE id = p_contrato_id;
 
-    -- 7. Retornar payload estruturado
     RETURN jsonb_build_object(
         'sucesso', TRUE,
         'reajuste_id', v_reajuste_id,
@@ -230,4 +276,4 @@ BEGIN
         'nova_vigencia', p_data_vigencia_nova
     );
 END;
-$$ LANGUAGE plpgsql SECURITY DEFINER;
+$$;

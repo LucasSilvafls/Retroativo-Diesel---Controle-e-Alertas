@@ -6,8 +6,9 @@ export const revalidate = 0;
 
 export async function GET() {
   const supabaseUrl = (process.env.NEXT_PUBLIC_SUPABASE_URL || '').replace(/\/$/, '');
+  // Leitura pública de preços oficiais ANP utiliza preferencialmente a chave ANON sujeita ao RLS (princípio do menor privilégio)
   const supabaseKey =
-    process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '';
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY || '';
 
   if (!supabaseUrl || !supabaseKey || supabaseUrl.includes('placeholder')) {
     return NextResponse.json({
@@ -36,12 +37,13 @@ export async function GET() {
 
     if (!resp.ok) {
       const errText = await resp.text().catch(() => '');
+      console.error(`[api/anp-history] Supabase HTTP ${resp.status}:`, errText.slice(0, 200));
       return NextResponse.json(
         {
           success: false,
           configured: true,
           records: [],
-          error: `Supabase HTTP ${resp.status}: ${errText.slice(0, 200)}`,
+          error: 'Falha ao consultar série histórica ANP no banco de dados.',
         },
         { status: 502 }
       );
@@ -59,13 +61,14 @@ export async function GET() {
       count: dieselRows.length,
       records: dieselRows,
     });
-  } catch (err: any) {
+  } catch (err: unknown) {
+    console.error('[api/anp-history] Erro inesperado:', err);
     return NextResponse.json(
       {
         success: false,
         configured: true,
         records: [],
-        error: err?.message || 'Erro ao consultar historico_anp no Supabase',
+        error: 'Erro interno ao consultar historico_anp.',
       },
       { status: 500 }
     );

@@ -13,6 +13,7 @@ import {
   formatSignedPct,
   isContractVigenciaAtiva,
 } from './contracts-data';
+import { sanitizeDownloadFilename, sanitizeSpreadsheetText } from './spreadsheetSecurity';
 
 export function exportContractWorkbook(
   contract: Contract,
@@ -22,21 +23,31 @@ export function exportContractWorkbook(
 ): string {
   const wb = XLSX.utils.book_new();
 
+  const safeClient = sanitizeSpreadsheetText(contract.client, 160);
+  const safeCodeText = sanitizeSpreadsheetText(contract.code, 120);
+  const safePhase = sanitizeSpreadsheetText(
+    `${contract.phase} (${formatContractVigency(contract)})`,
+    200
+  );
+  const safeSource = sanitizeSpreadsheetText(anp.sourceLabel, 160);
+  const safeCollectionDate = sanitizeSpreadsheetText(anp.collectionDate, 40);
+  const safeP0Date = sanitizeSpreadsheetText(contract.p0Date, 40);
+
   // Sheet 1: Memória de Cálculo e Tarifas
   const memoriaRows = [
     ['CASAGRANDE GESTÃO CONTRATUAL — MEMÓRIA OFICIAL DE REAJUSTE TARIFÁRIO'],
     [''],
-    ['Cliente', contract.client],
-    ['Contrato', contract.code],
-    ['Fase / Vigência', `${contract.phase} (${formatContractVigency(contract)})`],
+    ['Cliente', safeClient],
+    ['Contrato', safeCodeText],
+    ['Fase / Vigência', safePhase],
     ['Situação do Contrato', isContractVigenciaAtiva(contract) ? 'Em vigência' : 'Fora de vigência'],
-    ['Praça ANP de Referência', anp.sourceLabel],
-    ['Última Coleta ANP', anp.collectionDate],
+    ['Praça ANP de Referência', safeSource],
+    ['Última Coleta ANP', safeCollectionDate],
     ['Situação do Gatilho', calc.trig ? 'Gatilho atingido' : 'Dentro do limiar contratual'],
     [''],
     ['DEMONSTRATIVO FORMAL DE CÁLCULO', 'CRITÉRIO / ORIGEM', 'VALOR APURADO'],
-    ['Preço-base do contrato (P0)', `Homologado em ${contract.p0Date}`, `${formatBrl(contract.p0)}/L`],
-    ['Preço médio atual ANP (P1)', anp.sourceLabel, `${formatBrl(anp.p1)}/L`],
+    ['Preço-base do contrato (P0)', `Homologado em ${safeP0Date}`, `${formatBrl(contract.p0)}/L`],
+    ['Preço médio atual ANP (P1)', safeSource, `${formatBrl(anp.p1)}/L`],
     [
       'Variação total do diesel (ΔD)',
       `(${formatBrl(anp.p1)} − ${formatBrl(contract.p0)}) ÷ ${formatBrl(contract.p0)}`,
@@ -123,10 +134,10 @@ export function exportContractWorkbook(
     [''],
     ['Protocolo', 'Data de Eficácia', 'Responsável', 'Contrato', 'P0 Anterior (R$/L)', 'Novo P0 (R$/L)', 'Repasse (%)', 'Status'],
     ...auditRecords.map((rec) => [
-      rec.id,
-      rec.date,
-      rec.op,
-      rec.contractCode,
+      sanitizeSpreadsheetText(rec.id, 60),
+      sanitizeSpreadsheetText(rec.date, 40),
+      sanitizeSpreadsheetText(rec.op, 120),
+      sanitizeSpreadsheetText(rec.contractCode, 100),
       Number(rec.from.toFixed(2)),
       Number(rec.to.toFixed(2)),
       Number(rec.net.toFixed(2)),
@@ -150,7 +161,10 @@ export function exportContractWorkbook(
   const safeCode = contract.shortCode
     .replace(/[^a-zA-Z0-9_-]+/g, '_')
     .replace(/^_+|_+$/g, '');
-  const filename = `Casagrande_Memoria_${safeCode}_${anp.key}_2026.xlsx`;
+  const filename = sanitizeDownloadFilename(
+    `Casagrande_Memoria_${safeCode}_${anp.key}_2026.xlsx`,
+    'Casagrande_Memoria_2026.xlsx'
+  );
   XLSX.writeFile(wb, filename);
   return filename;
 }

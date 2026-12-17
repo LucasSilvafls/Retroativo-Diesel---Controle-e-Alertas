@@ -1,73 +1,115 @@
-import { execFile } from 'child_process';
-import path from 'path';
+import { spawn } from 'child_process';
 import fs from 'fs';
+import path from 'path';
 
 export interface PythonExportOptions {
   baseP0?: number;
   cliente?: string;
   fase?: string;
   threshold?: number;
-  semanas?: any[];
+  semanas?: unknown[];
+  semanasTl?: unknown[];
 }
 
+const MAX_STDIN_JSON_BYTES = 2 * 1024 * 1024; // 2 MB teto anti-DoS
+const MAX_STDOUT_BYTES = 15 * 1024 * 1024; // 15 MB teto buffer XLSX
+const PYTHON_TIMEOUT_MS = 12_000; // 12s timeout estrito contra zombie processes
+
 /**
- * Tenta executar o gerador openpyxl nativo em Python para criar o workbook com gráficos nativos LineChart.
- * Retorna o Buffer do arquivo XLSX ou null se Python não estiver disponível no ambiente.
+ * Executa o gerador openpyxl nativo em Python enviando dados via STDIN (sem argumentos longos na CLI)
+ * e com timeout estrito contra processos zumbis.
  */
-export async function generateExcelWithOpenpyxl(options: PythonExportOptions = {}): Promise<Buffer | null> {
+export async function generateExcelWithOpenpyxl(
+  options: PythonExportOptions = {}
+): Promise<Buffer | null> {
   return new Promise((resolve) => {
     try {
       const scriptPath = path.resolve(process.cwd(), 'engine', 'export_excel_openpyxl.py');
       if (!fs.existsSync(scriptPath)) {
-        console.warn('[Python Bridge] Script não encontrado em:', scriptPath);
         return resolve(null);
       }
 
-      const args = [scriptPath, '--stdout'];
-      if (options.baseP0 !== undefined) {
-        args.push('--base-p0', String(options.baseP0));
-      }
-      if (options.cliente) {
-        args.push('--cliente', options.cliente);
-      }
-      if (options.fase) {
-        args.push('--fase', options.fase);
-      }
-      if (options.threshold !== undefined) {
-        args.push('--threshold', String(options.threshold));
-      }
+      const payloadObj = {
+        base_p0: options.baseP0 ?? 5.96,
+        cliente: String(options.cliente ?? 'CASAGRANDE').slice(0, 120),
+        fase: String(options.fase ?? 'Vigente').slice(0, 120),
+        threshold: options.threshold ?? 8.0,
+        ...(Array.isArray(options.semanas) && options.semanas.length > 0
+          ? { semanas: options.semanas.slice(0, 300) }
+          : {}),
+        ...(Array.isArray(options.semanasTl) && options.semanasTl.length > 0
+          ? { semanas_tl: options.semanasTl.slice(0, 300) }
+          : {}),
+      };
 
-      if (options.semanas && options.semanas.length > 0) {
-        // Enviar semanas personalizadas via JSON inline
-        const jsonPayload = JSON.stringify({ semanas: options.semanas });
-        args.push('--input-json', jsonPayload);
-      }
-
-      // Executa python usando 15MB de buffer máximo
-      execFile('python', args, { maxBuffer: 15 * 1024 * 1024, encoding: 'buffer' }, (err, stdout, stderr) => {
-        if (err) {
-          console.warn('[Python Bridge] Execução do openpyxl falhou:', err.message);
-          if (stderr) {
-            console.warn('[Python Bridge] Stderr:', stderr.toString());
-          }
-          return resolve(null);
-        }
-
-        if (!stdout || stdout.length < 100) {
-          console.warn('[Python Bridge] Buffer retornado vazio ou inválido');
-          return resolve(null);
-        }
-
-        // Validação se o buffer começa com a assinatura ZIP/XLSX (0x50 0x4B)
-        if (stdout[0] === 0x50 && stdout[1] === 0x4b) {
-          return resolve(stdout);
-        }
-
-        console.warn('[Python Bridge] Saída não corresponde a um arquivo XLSX válido');
+      const stdinPayload = Buffer.from(JSON.stringify(payloadObj), 'utf8');
+      if (stdinPayload.length > MAX_STDIN_JSON_BYTES) {
+        console.warn('[Python Bridge] Payload JSON excedeu limite seguro de 2MB');
         return resolve(null);
+      }
+
+      const child = spawn('python', [scriptPath, '--stdout', '--stdin-json'], {
+        stdio: ['pipe', 'pipe', 'pipe'],
+        windowsHide: true,
       });
-    } catch (e: any) {
-      console.warn('[Python Bridge] Erro geral ao disparar Python:', e?.message || e);
+
+      let settled = false;
+      let totalBytes = 0;
+      const chunks: Buffer[] = [];
+
+      const finish = (result: Buffer | null) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(result);
+      };
+
+      const timer = setTimeout(() => {
+        console.warn('[Python Bridge] Timeout excedido (12s); encerrando processo Python.');
+        try {
+          child.kill('SIGKILL');
+        } catch {
+          // Ignore kill errors
+        }
+        finish(null);
+      }, PYTHON_TIMEOUT_MS);
+
+      child.stdout.on('data', (chunk: Buffer) => {
+        totalBytes += chunk.length;
+        if (totalBytes > MAX_STDOUT_BYTES) {
+          try {
+            child.kill('SIGKILL');
+          } catch {
+            // Ignore
+          }
+          finish(null);
+          return;
+        }
+        chunks.push(chunk);
+      });
+
+      child.on('error', () => {
+        finish(null);
+      });
+
+      child.on('close', (code) => {
+        if (code !== 0 || chunks.length === 0) {
+          finish(null);
+          return;
+        }
+        const out = Buffer.concat(chunks);
+        if (out.length >= 100 && out[0] === 0x50 && out[1] === 0x4b) {
+          finish(out);
+          return;
+        }
+        finish(null);
+      });
+
+      child.stdin.on('error', () => {
+        // Ignora EPIPE caso python não esteja disponível no ambiente serverless
+      });
+      child.stdin.end(stdinPayload);
+    } catch {
       return resolve(null);
     }
   });

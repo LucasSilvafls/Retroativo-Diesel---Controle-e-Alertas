@@ -15,6 +15,8 @@ interface MonthlyDeviationChartProps {
   p0: number;
   thresholdPct: number;
   dieselWeight?: number;
+  selectedYm?: string | null;
+  onSelectMonth?: (point: AnpMonthPoint | null) => void;
 }
 
 export function MonthlyDeviationChart({
@@ -22,6 +24,8 @@ export function MonthlyDeviationChart({
   p0,
   thresholdPct,
   dieselWeight = 0.3702,
+  selectedYm = null,
+  onSelectMonth,
 }: MonthlyDeviationChartProps) {
   const [activeIndex, setActiveIndex] = useState<number | null>(null);
   const prefersReduced = useReducedMotion();
@@ -46,18 +50,21 @@ export function MonthlyDeviationChart({
   const spansMultipleYears =
     points.length > 1 && points[0].year !== points[points.length - 1].year;
 
+  const triggerPrice = Number((p0 * (1 + thresholdPct / 100)).toFixed(2));
+
   const computed = points.map((d, idx) => {
     const pct = ((d.p - p0) / Math.max(0.01, p0)) * 100;
     const prev = idx > 0 ? points[idx - 1] : null;
     const momDelta = prev ? Number((d.p - prev.p).toFixed(2)) : null;
     const momPct = prev && prev.p > 0 ? ((d.p - prev.p) / prev.p) * 100 : null;
     const tariffImpactPct = pct * dieselWeight;
+    const priceDiffToTrigger = Number((d.p - triggerPrice).toFixed(2));
     return {
       ...d,
       pct,
       clampedPct: Math.max(0, pct),
       over: pct >= thresholdPct,
-      marginPp: pct - thresholdPct,
+      priceDiffToTrigger,
       momDelta,
       momPct,
       tariffImpactPct,
@@ -99,8 +106,12 @@ export function MonthlyDeviationChart({
   visibleXLabelIndices.add(lastIdx);
 
   const bw = Math.min(34, slotW * 0.52);
+  const selectedIdx =
+    selectedYm !== null ? computed.findIndex((c) => c.ym === selectedYm) : -1;
+  const safeSelectedIndex = selectedIdx >= 0 ? selectedIdx : null;
   const safeActiveIndex =
     activeIndex !== null && activeIndex < computed.length ? activeIndex : null;
+  const focusIndex = safeActiveIndex ?? safeSelectedIndex;
   const activeItem = safeActiveIndex !== null ? computed[safeActiveIndex] : null;
 
   const anchorPct =
@@ -208,18 +219,26 @@ export function MonthlyDeviationChart({
           const y = yOf(item.clampedPct);
           const h = Math.max(3, pT + ph - y);
           const isHovered = safeActiveIndex === idx;
-          const isDimmed = safeActiveIndex !== null && !isHovered;
+          const isSelected = safeSelectedIndex === idx;
+          const isHighlighted = isHovered || isSelected;
+          const isDimmed = focusIndex !== null && !isHighlighted;
           const nearHovered =
-            safeActiveIndex !== null &&
-            !isHovered &&
-            Math.abs(slotCx - (pL + (safeActiveIndex + 0.5) * slotW)) <
+            focusIndex !== null &&
+            !isHighlighted &&
+            Math.abs(slotCx - (pL + (focusIndex + 0.5) * slotW)) <
               minLabelSpacing;
           const showLabel =
-            isHovered || (visibleXLabelIndices.has(idx) && !nearHovered);
+            isHighlighted || (visibleXLabelIndices.has(idx) && !nearHovered);
           const xLabel = spansMultipleYears ? item.shortLabel : item.m;
           const hoverPctText = formatSignedPct(item.pct, 1);
           const hoverPctW = Math.ceil(hoverPctText.length * 6.1 + 10);
           const hoverPctY = Math.max(4, y - 19);
+          const rawPoint = points[idx];
+
+          const handleToggleSelect = () => {
+            if (!onSelectMonth) return;
+            onSelectMonth(isSelected ? null : rawPoint);
+          };
 
           return (
             <g
@@ -227,12 +246,20 @@ export function MonthlyDeviationChart({
               className="cursor-pointer outline-none"
               tabIndex={0}
               role="button"
-              aria-label={`${item.fullMonth}: ${formatBrl(item.p)} por litro, variação ${formatSignedPct(item.pct)}`}
+              aria-pressed={onSelectMonth ? isSelected : undefined}
+              aria-label={`${item.fullMonth}: ${formatBrl(item.p)} por litro, variação ${formatSignedPct(item.pct)}${onSelectMonth ? (isSelected ? ' (selecionado — clique para limpar)' : ' (clique para aplicar na memória)') : ''}`}
+              onClick={handleToggleSelect}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  handleToggleSelect();
+                }
+              }}
               onMouseEnter={() => setActiveIndex(idx)}
               onFocus={() => setActiveIndex(idx)}
               onBlur={() => setActiveIndex(null)}
             >
-              {/* Subtle vertical hover lane */}
+              {/* Subtle vertical hover/selected lane */}
               <rect
                 x={slotX + 2}
                 y={pT}
@@ -240,9 +267,11 @@ export function MonthlyDeviationChart({
                 height={ph}
                 rx={5}
                 className={`transition-colors duration-150 ${
-                  isHovered
-                    ? 'fill-[#111614]/[0.04] dark:fill-white/[0.045]'
-                    : 'fill-transparent'
+                  isSelected
+                    ? 'fill-[#167a45]/[0.10] dark:fill-[#22a861]/[0.14]'
+                    : isHovered
+                      ? 'fill-[#111614]/[0.04] dark:fill-white/[0.045]'
+                      : 'fill-transparent'
                 }`}
               />
 
@@ -266,27 +295,30 @@ export function MonthlyDeviationChart({
                     ease: [0.22, 1, 0.36, 1],
                   },
                   opacity: {
-                    duration: safeActiveIndex !== null ? 0.15 : 0.38,
+                    duration: focusIndex !== null ? 0.15 : 0.38,
                     delay:
-                      safeActiveIndex !== null
+                      focusIndex !== null
                         ? 0
                         : Math.min(0.28, 0.03 + idx * 0.024),
                     ease: [0.22, 1, 0.36, 1],
                   },
                 }}
                 className={`transition-colors duration-150 ${
+                  isSelected ? 'stroke-[#111614] dark:stroke-[#f1f5f3]' : ''
+                } ${
                   item.over
-                    ? isHovered
+                    ? isHighlighted
                       ? 'fill-[#126237] dark:fill-[#2ec274]'
                       : 'fill-[#167a45] dark:fill-[#22a861]'
-                    : isHovered
-                      ? 'fill-[#94a09a] dark:fill-[#56645d]'
+                    : isHighlighted
+                      ? 'fill-[#68736d] dark:fill-[#6f7d76]'
                       : 'fill-[#cfd6d2] dark:fill-[#333d38]'
                 }`}
+                strokeWidth={isSelected ? 1.5 : 0}
               />
 
-              {/* Crisp floating delta label right above active bar with backdrop */}
-              {isHovered && (
+              {/* Crisp floating delta label right above active/selected bar with backdrop */}
+              {isHighlighted && (
                 <g className="pointer-events-none">
                   <rect
                     x={Math.max(pL, Math.min(W - pR - hoverPctW, slotCx - hoverPctW / 2))}
@@ -317,7 +349,7 @@ export function MonthlyDeviationChart({
                   y={H - 8}
                   textAnchor="middle"
                   className={`text-[11px] transition-colors duration-150 ${
-                    isHovered
+                    isHighlighted
                       ? 'fill-[#111614] dark:fill-[#f1f5f3] font-semibold'
                       : 'fill-[#6c7570] dark:fill-[#89968f]'
                   }`}
@@ -425,15 +457,15 @@ export function MonthlyDeviationChart({
               <div className="flex justify-between gap-2 pt-1.5 border-t border-[#eff2f0] dark:border-[#222a26]">
                 <span className="text-[#5d6762] dark:text-[#93a098]">vs. Gatilho</span>
                 <span
-                  className={`font-medium ${
+                  className={`font-medium font-mono ${
                     activeItem.over
                       ? 'text-[#c4242a] dark:text-[#f05252]'
                       : 'text-[#167a45] dark:text-[#22a861]'
                   }`}
                 >
                   {activeItem.over
-                    ? `+${formatDec(activeItem.marginPp, 2)} p.p. acima`
-                    : `${formatDec(Math.abs(activeItem.marginPp), 2)} p.p. abaixo`}
+                    ? `+${formatBrl(Math.abs(activeItem.priceDiffToTrigger))}/L acima`
+                    : `faltam ${formatBrl(Math.abs(activeItem.priceDiffToTrigger))}/L`}
                 </span>
               </div>
             </div>

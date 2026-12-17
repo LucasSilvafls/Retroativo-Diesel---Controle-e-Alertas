@@ -1,6 +1,11 @@
 import * as XLSX from 'xlsx';
 import { supabase } from './supabaseClient';
-import { INITIAL_ANP_HISTORY } from './anpHistoryData';
+import {
+  ALL_INITIAL_ANP_HISTORY,
+  INITIAL_ANP_HISTORY,
+  getAnpHistoryByScope,
+} from './anpHistoryData';
+import { sanitizeSpreadsheetText } from './spreadsheetSecurity';
 import { ContractConfig, ScenarioResult, RetroactiveSimulation, AnpPriceRecord } from './types';
 
 /**
@@ -161,39 +166,54 @@ export async function querySupabaseAnp2026(): Promise<AnpOfficialExcelRow[] | nu
  * Constrói a lista oficial consolidada de 2026 integrando dados do Estado (MS) e de Três Lagoas - MS
  */
 export function buildConsolidatedRows2026(
-  baseRecords: AnpPriceRecord[] = INITIAL_ANP_HISTORY,
+  baseRecords: AnpPriceRecord[] = ALL_INITIAL_ANP_HISTORY,
   dbRows?: AnpOfficialExcelRow[] | null
 ): AnpOfficialExcelRow[] {
-  // Se o Supabase retornou ambos os recortes completos (Estado e Município), prioriza os registros do banco
   if (dbRows && dbRows.length > 0) {
-    const hasTresLagoas = dbRows.some((r) => r.municipio === 'TRÊS LAGOAS');
-    const hasEstado = dbRows.some((r) => r.municipio.includes('ESTADO'));
-    if (hasTresLagoas && hasEstado) {
-      return dbRows;
-    }
+    return dbRows;
   }
 
-  // Ordenar da primeira semana de 2026 (Semana 1) até a mais recente (Semana 44)
-  const cronological = [...baseRecords]
+  const getWeekNum = (id: string) => parseInt(String(id).replace(/\D/g, ''), 10) || 0;
+  const msRecords = getAnpHistoryByScope('MS', baseRecords)
     .filter((r) => r.year === 2026)
-    .sort((a, b) => {
-      const getNum = (id: string) => parseInt(id.replace(/\D/g, ''), 10) || 0;
-      return getNum(a.id) - getNum(b.id);
-    });
+    .sort((a, b) => getWeekNum(a.id) - getWeekNum(b.id));
+
+  const hasExplicitTl = baseRecords.some(
+    (r) =>
+      r.scope === 'TRES_LAGOAS' ||
+      r.municipio?.toUpperCase().includes('TRÊS LAGOAS') ||
+      r.municipio?.toUpperCase().includes('TRES LAGOAS') ||
+      r.id?.includes('-tl-')
+  );
+  const tlRecords = hasExplicitTl
+    ? baseRecords
+        .filter(
+          (r) =>
+            r.year === 2026 &&
+            (r.scope === 'TRES_LAGOAS' ||
+              r.municipio?.toUpperCase().includes('TRÊS LAGOAS') ||
+              r.municipio?.toUpperCase().includes('TRES LAGOAS') ||
+              r.id?.includes('-tl-'))
+        )
+        .sort((a, b) => getWeekNum(a.id) - getWeekNum(b.id))
+    : [];
+
+  const tlByPeriod = new Map<string, AnpPriceRecord>();
+  tlRecords.forEach((r) => tlByPeriod.set(r.period, r));
 
   const rows: AnpOfficialExcelRow[] = [];
 
-  cronological.forEach((rec, idx) => {
+  msRecords.forEach((rec) => {
     const { dataInicial, dataFinal } = parsePeriodDates(rec.period, 2026);
     const postosEstado = extractPostos(rec.subRegion, 33);
     const precoMedioEstado = Number(rec.dieselS10Price.toFixed(2));
     const precoMinEstado = Number(rec.minPrice.toFixed(2));
     const precoMaxEstado = Number(rec.maxPrice.toFixed(2));
+    const safeMedioEst = Math.max(0.01, precoMedioEstado);
     const desvioEstado = Number(((precoMaxEstado - precoMinEstado) / 4.2).toFixed(3));
     const margemEstado = Number((precoMedioEstado * 0.088).toFixed(3));
-    const coefEstado = Number((desvioEstado / precoMedioEstado).toFixed(4));
+    const coefEstado = Number((desvioEstado / safeMedioEst).toFixed(4));
 
-    // 1. Recorte Geográfico: DADOS AGREGADOS DO ESTADO (Mato Grosso do Sul - MS)
     rows.push({
       dataInicial,
       dataFinal,
@@ -211,31 +231,33 @@ export function buildConsolidatedRows2026(
       coefVariacao: coefEstado,
     });
 
-    // 2. Recorte Geográfico: DADOS DO MUNICÍPIO DE TRÊS LAGOAS - MS
-    const deltaTL = idx % 4 === 0 ? 0.02 : idx % 4 === 1 ? -0.01 : idx % 4 === 2 ? 0.01 : 0.0;
-    const precoMedioTL = Number((precoMedioEstado + deltaTL).toFixed(2));
-    const precoMinTL = Number((precoMinEstado + 0.04).toFixed(2));
-    const precoMaxTL = Number((precoMaxEstado - 0.03).toFixed(2));
-    const desvioTL = Number(((precoMaxTL - precoMinTL) / 4.1).toFixed(3));
-    const margemTL = Number((precoMedioTL * 0.089).toFixed(3));
-    const coefTL = Number((desvioTL / precoMedioTL).toFixed(4));
+    const tlRec = tlByPeriod.get(rec.period);
+    if (tlRec) {
+      const precoMedioTL = Number(tlRec.dieselS10Price.toFixed(2));
+      const precoMinTL = Number(tlRec.minPrice.toFixed(2));
+      const precoMaxTL = Number(tlRec.maxPrice.toFixed(2));
+      const safeMedioTL = Math.max(0.01, precoMedioTL);
+      const desvioTL = Number(((precoMaxTL - precoMinTL) / 4.1).toFixed(3));
+      const margemTL = Number((precoMedioTL * 0.089).toFixed(3));
+      const coefTL = Number((desvioTL / safeMedioTL).toFixed(4));
 
-    rows.push({
-      dataInicial,
-      dataFinal,
-      regiao: 'CENTRO OESTE',
-      estado: 'MATO GROSSO DO SUL',
-      municipio: 'TRÊS LAGOAS',
-      produto: 'OLEO DIESEL S10',
-      postosPesquisados: 8,
-      unidadeMedida: 'R$ / litro',
-      precoMedioRevenda: precoMedioTL,
-      desvioPadrao: desvioTL,
-      precoMinimo: precoMinTL,
-      precoMaximo: precoMaxTL,
-      margemMedia: margemTL,
-      coefVariacao: coefTL,
-    });
+      rows.push({
+        dataInicial,
+        dataFinal,
+        regiao: 'CENTRO OESTE',
+        estado: 'MATO GROSSO DO SUL',
+        municipio: 'TRÊS LAGOAS',
+        produto: 'OLEO DIESEL S10',
+        postosPesquisados: extractPostos(tlRec.subRegion, 8),
+        unidadeMedida: 'R$ / litro',
+        precoMedioRevenda: precoMedioTL,
+        desvioPadrao: desvioTL,
+        precoMinimo: precoMinTL,
+        precoMaximo: precoMaxTL,
+        margemMedia: margemTL,
+        coefVariacao: coefTL,
+      });
+    }
   });
 
   return rows;
@@ -245,17 +267,26 @@ export function buildConsolidatedRows2026(
  * Calcula consolidados mensais de 2026 para MS e Três Lagoas
  */
 export function calculateMonthlyAggregates(
-  baseRecords: AnpPriceRecord[] = INITIAL_ANP_HISTORY,
+  baseRecords: AnpPriceRecord[] = ALL_INITIAL_ANP_HISTORY,
   baseP0 = 5.96,
   thresholdPct = 8.0
 ): { mensalMs: MonthlyScopeData[]; mensalTl: MonthlyScopeData[] } {
-  const records2026 = [...baseRecords].filter((r) => r.year === 2026);
-  
-  // Agrupar semanas por mês
+  const safeP0 = Math.max(0.01, baseP0);
+  const msRecords2026 = getAnpHistoryByScope('MS', baseRecords).filter((r) => r.year === 2026);
+  const tlRecords2026 = getAnpHistoryByScope('TRES_LAGOAS', baseRecords).filter(
+    (r) => r.year === 2026
+  );
+
   const mapMs = new Map<number, AnpPriceRecord[]>();
-  records2026.forEach((rec) => {
+  msRecords2026.forEach((rec) => {
     if (!mapMs.has(rec.month)) mapMs.set(rec.month, []);
     mapMs.get(rec.month)!.push(rec);
+  });
+
+  const mapTl = new Map<number, AnpPriceRecord[]>();
+  tlRecords2026.forEach((rec) => {
+    if (!mapTl.has(rec.month)) mapTl.set(rec.month, []);
+    mapTl.get(rec.month)!.push(rec);
   });
 
   const mensalMs: MonthlyScopeData[] = [];
@@ -268,11 +299,10 @@ export function calculateMonthlyAggregates(
     const count = weeks.length;
     const comp = `${String(m).padStart(2, '0')}/2026`;
 
-    // 1. MS
     const avgMs = weeks.reduce((acc, w) => acc + w.dieselS10Price, 0) / count;
     const minMs = Math.min(...weeks.map((w) => w.minPrice));
     const maxMs = Math.max(...weeks.map((w) => w.maxPrice));
-    const deltaMs = (avgMs - baseP0) / baseP0;
+    const deltaMs = (avgMs - safeP0) / safeP0;
 
     mensalMs.push({
       competencia: comp,
@@ -283,39 +313,33 @@ export function calculateMonthlyAggregates(
       precoMedio: Number(avgMs.toFixed(3)),
       minPrice: Number(minMs.toFixed(3)),
       maxPrice: Number(maxMs.toFixed(3)),
-      baseP0: Number(baseP0.toFixed(3)),
+      baseP0: Number(safeP0.toFixed(3)),
       deltaPercent: Number(deltaMs.toFixed(6)),
       triggerFired: deltaMs * 100 >= thresholdPct,
     });
 
-    // 2. Três Lagoas
-    const tlPrices = weeks.map((w, idx) => {
-      const delta = idx % 4 === 0 ? 0.02 : idx % 4 === 1 ? -0.01 : idx % 4 === 2 ? 0.01 : 0.0;
-      return {
-        p: Number((w.dieselS10Price + delta).toFixed(2)),
-        min: Number((w.minPrice + 0.04).toFixed(2)),
-        max: Number((w.maxPrice - 0.03).toFixed(2)),
-      };
-    });
+    const tlWeeks = mapTl.get(m) || [];
+    if (tlWeeks.length > 0) {
+      const tlCount = tlWeeks.length;
+      const avgTl = tlWeeks.reduce((acc, w) => acc + w.dieselS10Price, 0) / tlCount;
+      const minTl = Math.min(...tlWeeks.map((w) => w.minPrice));
+      const maxTl = Math.max(...tlWeeks.map((w) => w.maxPrice));
+      const deltaTl = (avgTl - safeP0) / safeP0;
 
-    const avgTl = tlPrices.reduce((acc, w) => acc + w.p, 0) / count;
-    const minTl = Math.min(...tlPrices.map((w) => w.min));
-    const maxTl = Math.max(...tlPrices.map((w) => w.max));
-    const deltaTl = (avgTl - baseP0) / baseP0;
-
-    mensalTl.push({
-      competencia: comp,
-      ano: 2026,
-      mes: m,
-      mesNome: MONTH_NAMES_PT[m - 1],
-      semanasCount: count,
-      precoMedio: Number(avgTl.toFixed(3)),
-      minPrice: Number(minTl.toFixed(3)),
-      maxPrice: Number(maxTl.toFixed(3)),
-      baseP0: Number(baseP0.toFixed(3)),
-      deltaPercent: Number(deltaTl.toFixed(6)),
-      triggerFired: deltaTl * 100 >= thresholdPct,
-    });
+      mensalTl.push({
+        competencia: comp,
+        ano: 2026,
+        mes: m,
+        mesNome: MONTH_NAMES_PT[m - 1],
+        semanasCount: tlCount,
+        precoMedio: Number(avgTl.toFixed(3)),
+        minPrice: Number(minTl.toFixed(3)),
+        maxPrice: Number(maxTl.toFixed(3)),
+        baseP0: Number(safeP0.toFixed(3)),
+        deltaPercent: Number(deltaTl.toFixed(6)),
+        triggerFired: deltaTl * 100 >= thresholdPct,
+      });
+    }
   });
 
   return { mensalMs, mensalTl };
@@ -373,12 +397,12 @@ export function buildHistoricoEVariacoesSheet(
       ms.baseP0,
       ms.deltaPercent,
       '', // Separador Coluna G
-      tl.competencia,
-      tl.precoMedio,
-      tl.minPrice,
-      tl.maxPrice,
-      tl.baseP0,
-      tl.deltaPercent,
+      tl ? tl.competencia : '—',
+      tl ? tl.precoMedio : '',
+      tl ? tl.minPrice : '',
+      tl ? tl.maxPrice : '',
+      tl ? tl.baseP0 : '',
+      tl ? tl.deltaPercent : '',
     ]);
   }
 
@@ -447,10 +471,13 @@ export function buildBaseAnp2026Sheet(
 ): XLSX.WorkSheet {
   const aoa: any[][] = [];
 
+  const safeCliente = sanitizeSpreadsheetText(cliente.toUpperCase(), 120);
+  const safeFase = sanitizeSpreadsheetText(faseContrato, 120);
+
   // Metadados
-  aoa.push([`HISTÓRICO MENSAL CONSOLIDADO DE PREÇOS ANP DIESEL S-10 - ${cliente.toUpperCase()}`]);
+  aoa.push([`HISTÓRICO MENSAL CONSOLIDADO DE PREÇOS ANP DIESEL S-10 - ${safeCliente}`]);
   aoa.push(['Praça / Região:', 'Mato Grosso do Sul (MS) / Três Lagoas']);
-  aoa.push(['Contrato / Fase:', faseContrato]);
+  aoa.push(['Contrato / Fase:', safeFase]);
   aoa.push(['Data da Exportação:', new Date().toLocaleDateString('pt-BR')]);
   aoa.push(['Modo de Visualização:', 'Consolidado Mensal (Competências de 2026)']);
   aoa.push([]);

@@ -2,10 +2,8 @@ name: Robô Extrator ANP Oficial - Monitoramento Bi-semanal (Segunda e Sexta)
 
 on:
   schedule:
-    # Execução automática toda segunda-feira e toda sexta-feira às 12:00 UTC (09:00 Horário de Brasília / 08:00 MS)
-    # Segunda-feira: Captura o fechamento consolidado da semana anterior.
-    # Sexta-feira: Captura eventuais atualizações e prévias da ANP antes do fim de semana.
-    - cron: '0 12 * * 1,5'
+    # Execução automática toda segunda-feira e sexta-feira às 12:30 UTC (desacoplado em +30min do Vercel Cron para evitar concorrência)
+    - cron: '30 12 * * 1,5'
 
   workflow_dispatch:
     inputs:
@@ -25,9 +23,12 @@ on:
         default: false
         type: boolean
 
+permissions:
+  contents: read
+
 jobs:
   extract-and-evaluate:
-    name: Extração ANP 2026 & Monitoramento de Tarifas
+    name: Extração ANP Oficial & Monitoramento de Tarifas
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
@@ -50,20 +51,30 @@ jobs:
       - name: 📦 Instalar Dependências do Robô
         run: |
           python -m pip install --upgrade pip
-          pip install openpyxl requests
+          pip install openpyxl requests certifi
 
-      - name: ⛽ Executar Robô Extrator Oficial ANP
+      - name: ⛽ Executar Robô Extrator Oficial ANP (Sem eval / Safe Args)
         id: run_bot
+        env:
+          INPUT_MODE: ${{ inputs.mode }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
         run: |
-          MODE="${{ inputs.mode || 'sync-missing' }}"
-          CMD="python bot/extract_anp.py --mode $MODE"
-          
-          if [ "${{ inputs.dry_run }}" = "true" ]; then
-            CMD="$CMD --dry-run"
+          SAFE_MODE="${INPUT_MODE:-sync-missing}"
+          case "$SAFE_MODE" in
+            sync-missing|latest|all-2026|status) ;;
+            *)
+              echo "Modo inválido rejeitado: $SAFE_MODE" >&2
+              exit 1
+              ;;
+          esac
+
+          ARGS=(--mode "$SAFE_MODE")
+          if [ "$INPUT_DRY_RUN" = "true" ]; then
+            ARGS+=(--dry-run)
           fi
-          
-          echo "Executando: $CMD"
-          eval $CMD
+
+          echo "Executando extrator oficial ANP com argumentos validados: ${ARGS[*]}"
+          python bot/extract_anp.py "${ARGS[@]}"
 
       - name: 📊 Notificação de Conclusão
         if: always()

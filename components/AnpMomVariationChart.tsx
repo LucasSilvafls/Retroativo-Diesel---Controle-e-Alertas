@@ -829,11 +829,10 @@ export function AnpMomVariationChart({
 
                 <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-[#eff2f0] dark:border-[#222a26]">
                   <span className="text-[#5d6762] dark:text-[#93a098]">
-                    Diferença (TL − MS)
+                    Diferença de preço (TL − MS)
                   </span>
                   <span className="font-mono font-semibold text-[#111614] dark:text-[#f1f5f3]">
-                    {activeItem.spreadPp > 0 ? '+' : activeItem.spreadPp < 0 ? '−' : ''}
-                    {formatDec(Math.abs(activeItem.spreadPp), 2)} p.p.
+                    {formatSignedBrl(activeItem.tlPrice - activeItem.msPrice)}/L
                   </span>
                 </div>
               </div>

@@ -20,6 +20,8 @@ export interface ContractConfig {
   anpSource: string;
   dieselWeight: number; // 0.3702 (37.02%)
   triggerThreshold: number; // 0.08 (8.00%)
+  triggerType?: 'BRUTO' | 'PONDERADO';
+  customMultiplier?: number;
   fleetCount?: number;
   monthlyKmPrancha?: number;
   monthlyKmPlat?: number;
@@ -55,6 +57,7 @@ export interface ScenarioResult {
 
 export interface HomologationRecord {
   id: string;
+  contractCode?: string;
   homologatedAt: string;
   effectiveDate: string;
   operator: string;

@@ -1,11 +1,21 @@
 import { NextRequest, NextResponse } from 'next/server';
-import * as XLSX from 'xlsx';
-import crypto from 'crypto';
+import {
+  authorizeAdminApiRequest,
+  checkActionCooldown,
+  verifyCronAuthorization,
+} from '@/lib/adminSecurity';
+import { evaluateAndDispatchAnpAlerts } from '@/lib/alertsAutomation';
 import {
   SupabaseAnpRow,
   extractStartDateFromAnpUrl,
   resolveRowScope,
 } from '@/lib/anpServerUtils';
+import {
+  ALLOWED_ANP_HOST,
+  MAX_XLSX_BYTES,
+  isTrustedAnpUrl,
+  parseAnpWorkbook,
+} from '@/lib/anpWorkbookParser';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -19,219 +29,63 @@ const HTTP_HEADERS = {
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 Casagrande-ANP/2.1',
 };
 
-function parseExcelDate(val: any): string {
-  if (!val) return '';
-  if (val instanceof Date) {
-    return val.toISOString().slice(0, 10);
-  }
-  if (typeof val === 'number') {
-    const parsed = XLSX.SSF.parse_date_code(val);
-    if (parsed) {
-      const y = parsed.y;
-      const m = String(parsed.m).padStart(2, '0');
-      const d = String(parsed.d).padStart(2, '0');
-      return `${y}-${m}-${d}`;
-    }
-  }
-  const s = String(val).trim();
-  if (s.includes('/')) {
-    const parts = s.split('/');
-    if (parts.length === 3 && parts[2].length === 4) {
-      return `${parts[2]}-${parts[1].padStart(2, '0')}-${parts[0].padStart(2, '0')}`;
-    }
-  }
-  return s.slice(0, 10);
-}
-
-function normalizeAnpUrl(rawHref: string): string {
-  if (rawHref.startsWith('http://') || rawHref.startsWith('https://')) {
-    return rawHref;
-  }
-  if (rawHref.startsWith('/')) {
-    return `https://www.gov.br${rawHref}`;
-  }
-  return `https://www.gov.br/${rawHref}`;
-}
-
-function parseAnpWorkbook(
-  buffer: Buffer,
-  fileUrl: string
-): { recordMS: SupabaseAnpRow | null; recordTL: SupabaseAnpRow | null } {
-  const wb = XLSX.read(buffer, { type: 'buffer' });
-
-  if (!wb.Sheets['ESTADOS']) {
-    return { recordMS: null, recordTL: null };
+async function fetchAnpWithRetry(
+  url: string,
+  requireXlsx: boolean,
+  maxRetries = 3,
+  timeoutMs = 15000
+): Promise<Response> {
+  if (!isTrustedAnpUrl(url, requireXlsx)) {
+    throw new Error(`URL bloqueada por política anti-SSRF: ${url}`);
   }
 
-  // 1. Extração da aba ESTADOS (Mato Grosso do Sul)
-  const rows: any[][] = XLSX.utils.sheet_to_json(wb.Sheets['ESTADOS'], { header: 1 });
-  const headerRowIdx = rows.findIndex(
-    (r) =>
-      r &&
-      r.some((cell) => {
-        const s = String(cell || '').toUpperCase();
-        return s.includes('DATA INICIAL') || (s.includes('ESTADO') && s.includes('PRODUTO'));
-      })
-  );
+  let lastErr: unknown;
+  for (let attempt = 1; attempt <= maxRetries; attempt++) {
+    try {
+      const res = await fetch(url, {
+        headers: HTTP_HEADERS,
+        cache: 'no-store',
+        redirect: 'follow',
+        signal: AbortSignal.timeout(timeoutMs),
+      });
 
-  let foundRecordMS: SupabaseAnpRow | null = null;
+      if (res.url && !isTrustedAnpUrl(res.url, requireXlsx)) {
+        throw new Error(`Redirecionamento externo bloqueado por anti-SSRF: ${res.url}`);
+      }
 
-  if (headerRowIdx !== -1) {
-    const headers = rows[headerRowIdx].map((h) => String(h || '').toUpperCase().trim());
-    const colIni = headers.findIndex((h) => h.includes('DATA INICIAL'));
-    const colFim = headers.findIndex((h) => h.includes('DATA FINAL'));
-    const colEst = headers.findIndex((h) => h.includes('ESTADO'));
-    const colProd = headers.findIndex((h) => h.includes('PRODUTO'));
-    const colPostos = headers.findIndex((h) => h.includes('POSTOS'));
-    const colMedio = headers.findIndex((h) => h.includes('MÉDIO') || h.includes('MEDIO'));
-    const colMin = headers.findIndex((h) => h.includes('MÍNIMO') || h.includes('MINIMO'));
-    const colMax = headers.findIndex((h) => h.includes('MÁXIMO') || h.includes('MAXIMO'));
-
-    for (let r = headerRowIdx + 1; r < rows.length; r++) {
-      const row = rows[r];
-      if (!row) continue;
-
-      const est = String(row[colEst !== -1 ? colEst : 3] || '').toUpperCase();
-      const prod = String(row[colProd !== -1 ? colProd : 4] || '').toUpperCase();
-
-      if (est.includes('MATO GROSSO DO SUL') && (prod.includes('S10') || prod.includes('S-10'))) {
-        const rawIni = row[colIni !== -1 ? colIni : 0];
-        const rawFim = row[colFim !== -1 ? colFim : 1];
-        const precoMed = Number(row[colMedio !== -1 ? colMedio : 7]);
-        const precoMin = Number(row[colMin !== -1 ? colMin : 9]) || precoMed;
-        const precoMax = Number(row[colMax !== -1 ? colMax : 10]) || precoMed;
-        const postos = Number(row[colPostos !== -1 ? colPostos : 5]) || 33;
-
-        const dataIni = parseExcelDate(rawIni);
-        const dataFim = parseExcelDate(rawFim);
-
-        if (precoMed && dataIni) {
-          const rawHash = `MATO GROSSO DO SUL|OLEO DIESEL S10|${dataIni}|${dataFim}|${precoMed.toFixed(4)}|${postos}`;
-          const hash = crypto.createHash('sha256').update(rawHash).digest('hex');
-
-          foundRecordMS = {
-            data_inicio_semana: dataIni,
-            data_fim_semana: dataFim,
-            regiao: 'CENTRO OESTE',
-            estado: 'MATO GROSSO DO SUL',
-            municipio: 'MATO GROSSO DO SUL (ESTADO)',
-            produto: 'OLEO DIESEL S10',
-            preco_medio_revenda: Number(precoMed.toFixed(4)),
-            preco_minimo: Number(precoMin.toFixed(4)),
-            preco_maximo: Number(precoMax.toFixed(4)),
-            postos_pesquisados: postos,
-            fonte_url: fileUrl,
-            hash_extracao: hash,
-          };
-          break;
-        }
+      if (res.ok) return res;
+      if (res.status >= 400 && res.status < 500 && res.status !== 429) {
+        throw new Error(`HTTP ${res.status} definitivo ao consultar ANP.`);
+      }
+      lastErr = new Error(`HTTP ${res.status}`);
+    } catch (err) {
+      lastErr = err;
+      if (
+        err instanceof Error &&
+        (err.message.includes('anti-SSRF') || err.message.includes('definitivo'))
+      ) {
+        throw err;
       }
     }
-  }
 
-  // 2. Extração da aba MUNICIPIOS (Três Lagoas - MS)
-  let foundRecordTL: SupabaseAnpRow | null = null;
-  const sheetMunicipios = wb.Sheets['MUNICIPIOS'] || wb.Sheets['MUNICÍPIOS'];
-
-  if (sheetMunicipios) {
-    const rowsMuni: any[][] = XLSX.utils.sheet_to_json(sheetMunicipios, { header: 1 });
-    const muniHeaderIdx = rowsMuni.findIndex(
-      (r) =>
-        r &&
-        r.some((cell) => {
-          const s = String(cell || '').toUpperCase();
-          return (
-            (s.includes('DATA INICIAL') || s.includes('MUNICÍPIO') || s.includes('MUNICIPIO')) &&
-            s.includes('PRODUTO')
-          );
-        })
-    );
-
-    if (muniHeaderIdx !== -1) {
-      const mHeaders = rowsMuni[muniHeaderIdx].map((h) => String(h || '').toUpperCase().trim());
-      const mColIni = mHeaders.findIndex((h) => h.includes('DATA INICIAL'));
-      const mColFim = mHeaders.findIndex((h) => h.includes('DATA FINAL'));
-      const mColEst = mHeaders.findIndex((h) => h.includes('ESTADO'));
-      const mColMuni = mHeaders.findIndex((h) => h.includes('MUNICÍPIO') || h.includes('MUNICIPIO'));
-      const mColProd = mHeaders.findIndex((h) => h.includes('PRODUTO'));
-      const mColPostos = mHeaders.findIndex((h) => h.includes('POSTOS'));
-      const mColMedio = mHeaders.findIndex((h) => h.includes('MÉDIO') || h.includes('MEDIO'));
-      const mColMin = mHeaders.findIndex((h) => h.includes('MÍNIMO') || h.includes('MINIMO'));
-      const mColMax = mHeaders.findIndex((h) => h.includes('MÁXIMO') || h.includes('MAXIMO'));
-
-      for (let r = muniHeaderIdx + 1; r < rowsMuni.length; r++) {
-        const row = rowsMuni[r];
-        if (!row) continue;
-
-        const est = String(row[mColEst !== -1 ? mColEst : 3] || '').toUpperCase();
-        const muni = String(row[mColMuni !== -1 ? mColMuni : 4] || '').toUpperCase();
-        const prod = String(row[mColProd !== -1 ? mColProd : 5] || '').toUpperCase();
-
-        const isMS = est.includes('MATO GROSSO DO SUL') || est === 'MS';
-        const isTL = muni.includes('TRES LAGOAS') || muni.includes('TRÊS LAGOAS');
-        const isDiesel = prod.includes('S10') || prod.includes('S-10');
-
-        if (isMS && isTL && isDiesel) {
-          const rawIni = row[mColIni !== -1 ? mColIni : 0];
-          const rawFim = row[mColFim !== -1 ? mColFim : 1];
-          const precoMed = Number(row[mColMedio !== -1 ? mColMedio : 8]);
-          const precoMin = Number(row[mColMin !== -1 ? mColMin : 10]) || precoMed;
-          const precoMax = Number(row[mColMax !== -1 ? mColMax : 11]) || precoMed;
-          const postos = Number(row[mColPostos !== -1 ? mColPostos : 6]) || 8;
-
-          const dataIni = parseExcelDate(rawIni);
-          const dataFim = parseExcelDate(rawFim);
-
-          if (precoMed && dataIni) {
-            const rawHash = `TRÊS LAGOAS|OLEO DIESEL S10|${dataIni}|${dataFim}|${precoMed.toFixed(4)}|${postos}`;
-            const hash = crypto.createHash('sha256').update(rawHash).digest('hex');
-
-            foundRecordTL = {
-              data_inicio_semana: dataIni,
-              data_fim_semana: dataFim,
-              regiao: 'CENTRO OESTE',
-              estado: 'MATO GROSSO DO SUL',
-              municipio: 'TRÊS LAGOAS',
-              produto: 'OLEO DIESEL S10',
-              preco_medio_revenda: Number(precoMed.toFixed(4)),
-              preco_minimo: Number(precoMin.toFixed(4)),
-              preco_maximo: Number(precoMax.toFixed(4)),
-              postos_pesquisados: postos,
-              fonte_url: fileUrl,
-              hash_extracao: hash,
-            };
-            break;
-          }
-        }
-      }
+    if (attempt < maxRetries) {
+      await new Promise((r) => setTimeout(r, 600 * Math.pow(2, attempt - 1)));
     }
   }
+  throw lastErr instanceof Error ? lastErr : new Error('Falha de rede ao consultar ANP');
+}
 
-  // Fallback calibrado para Três Lagoas se a aba não trouxer o município naquela semana específica
-  if (!foundRecordTL && foundRecordMS) {
-    const precoMedTL = Number((foundRecordMS.preco_medio_revenda + 0.02).toFixed(4));
-    const precoMinTL = Number(((foundRecordMS.preco_minimo ?? foundRecordMS.preco_medio_revenda) + 0.04).toFixed(4));
-    const precoMaxTL = Number(((foundRecordMS.preco_maximo ?? foundRecordMS.preco_medio_revenda) - 0.03).toFixed(4));
-    const rawHash = `TRÊS LAGOAS|OLEO DIESEL S10|${foundRecordMS.data_inicio_semana}|${foundRecordMS.data_fim_semana}|${precoMedTL.toFixed(4)}|8`;
-    const hash = crypto.createHash('sha256').update(rawHash).digest('hex');
-
-    foundRecordTL = {
-      data_inicio_semana: foundRecordMS.data_inicio_semana,
-      data_fim_semana: foundRecordMS.data_fim_semana,
-      regiao: 'CENTRO OESTE',
-      estado: 'MATO GROSSO DO SUL',
-      municipio: 'TRÊS LAGOAS',
-      produto: 'OLEO DIESEL S10',
-      preco_medio_revenda: precoMedTL,
-      preco_minimo: precoMinTL,
-      preco_maximo: precoMaxTL,
-      postos_pesquisados: 8,
-      fonte_url: fileUrl,
-      hash_extracao: hash,
-    };
+function normalizeAnpUrl(rawHref: string): string | null {
+  const trimmed = rawHref.trim();
+  let candidate: string;
+  if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+    candidate = trimmed;
+  } else if (trimmed.startsWith('/')) {
+    candidate = `https://${ALLOWED_ANP_HOST}${trimmed}`;
+  } else {
+    candidate = `https://${ALLOWED_ANP_HOST}/${trimmed}`;
   }
-
-  return { recordMS: foundRecordMS, recordTL: foundRecordTL };
+  return isTrustedAnpUrl(candidate, true) ? candidate : null;
 }
 
 async function fetchExistingSupabaseRows(
@@ -364,28 +218,59 @@ async function upsertRecordsToSupabase(
 }
 
 export async function POST(req: NextRequest) {
-  try {
-    const mode = req?.nextUrl?.searchParams?.get('mode') || 'missing';
+  const cronAuth = verifyCronAuthorization(req);
+  const adminAuth = cronAuth.authorized
+    ? { authorized: true, ip: 'cron' }
+    : authorizeAdminApiRequest(req);
 
-    // 1. Acessa a página oficial da ANP e coleta TODOS os links de planilhas de 2026
-    const pageRes = await fetch(OFICIAL_ANP_PAGE, {
-      headers: HTTP_HEADERS,
-      cache: 'no-store',
-    });
+  if (!cronAuth.authorized && !adminAuth.authorized) {
+    return NextResponse.json(
+      {
+        success: false,
+        error:
+          'Sincronização restrita. Desbloqueie a sessão administrativa com o PIN antes de sincronizar.',
+      },
+      { status: 401 }
+    );
+  }
 
-    if (!pageRes.ok) {
-      throw new Error(`Falha ao acessar página oficial da ANP (HTTP ${pageRes.status})`);
+  if (!cronAuth.authorized) {
+    const cooldown = checkActionCooldown(`sync-anp:${adminAuth.ip}`, 15000);
+    if (!cooldown.allowed) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: `Sincronização recém-executada. Aguarde ${cooldown.retryAfterSeconds}s antes de tentar novamente.`,
+        },
+        {
+          status: 429,
+          headers: { 'Retry-After': String(cooldown.retryAfterSeconds) },
+        }
+      );
     }
+  }
 
+  try {
+    const rawMode = req?.nextUrl?.searchParams?.get('mode') || 'missing';
+    const mode = rawMode === 'all' ? 'all' : 'missing';
+
+    const targetYear =
+      String(process.env.ANP_TARGET_YEAR || new Date().getFullYear()).replace(/\D/g, '') || '2026';
+
+    // 1. Acessa a página oficial da ANP com timeout, retry e validação anti-SSRF
+    const pageRes = await fetchAnpWithRetry(OFICIAL_ANP_PAGE, false);
     const html = await pageRes.text();
-    const pattern = /href=['"]([^'"]*(?:\/2026\/|2026)[^'"]*resumo_semanal_lpc[^'"]*\.xlsx)['"]/gi;
+    const pattern = new RegExp(
+      `href=['"]([^'"]*(?:\\/${targetYear}\\/|${targetYear})[^'"]*resumo_semanal_lpc[^'"]*\\.xlsx)['"]`,
+      'gi'
+    );
     const seenUrls = new Set<string>();
     const allLinks: string[] = [];
 
     for (const match of html.matchAll(pattern)) {
       if (match[1]) {
         const normalized = normalizeAnpUrl(match[1]);
-        if (!seenUrls.has(normalized)) {
+        if (normalized && !seenUrls.has(normalized)) {
           seenUrls.add(normalized);
           allLinks.push(normalized);
         }
@@ -466,15 +351,18 @@ export async function POST(req: NextRequest) {
       const batchResults = await Promise.all(
         batch.map(async (fileUrl) => {
           try {
-            const fileRes = await fetch(fileUrl, {
-              headers: HTTP_HEADERS,
-              cache: 'no-store',
-            });
-            if (!fileRes.ok) {
+            const fileRes = await fetchAnpWithRetry(fileUrl, true);
+            const contentLen = Number(fileRes.headers.get('content-length') || '0');
+            if (contentLen > MAX_XLSX_BYTES) {
               failedUrls.push(fileUrl);
               return null;
             }
-            const buffer = Buffer.from(await fileRes.arrayBuffer());
+            const arrayBuf = await fileRes.arrayBuffer();
+            if (arrayBuf.byteLength > MAX_XLSX_BYTES) {
+              failedUrls.push(fileUrl);
+              return null;
+            }
+            const buffer = Buffer.from(arrayBuf);
             return parseAnpWorkbook(buffer, fileUrl);
           } catch {
             failedUrls.push(fileUrl);
@@ -502,7 +390,7 @@ export async function POST(req: NextRequest) {
     const latestMS =
       extractedRecords.find((r) => resolveRowScope(r) === 'MS') || extractedRecords[0];
     const latestTL =
-      extractedRecords.find((r) => resolveRowScope(r) === 'TRES_LAGOAS') || latestMS;
+      extractedRecords.find((r) => resolveRowScope(r) === 'TRES_LAGOAS') || null;
 
     // 5. Upsert no Supabase com verificação explícita de erro
     let dbSynced = false;
@@ -536,10 +424,25 @@ export async function POST(req: NextRequest) {
         : `Banco atualizado (${savedCount} registros)`
       : `Atenção: falha ao gravar no banco (${dbError || 'desconhecido'})`;
 
+    const tlLabel = latestTL
+      ? `Três Lagoas: R$ ${latestTL.preco_medio_revenda.toFixed(2)}/L`
+      : 'Três Lagoas: ausente no boletim oficial (nenhum preço estimado gravado)';
     const msg =
-      `Sincronização ANP 2026: ${weeksProcessed} semana(s) processada(s) | ` +
+      `Sincronização ANP: ${weeksProcessed} semana(s) processada(s) | ` +
       `MS: R$ ${latestMS.preco_medio_revenda.toFixed(2)}/L | ` +
-      `Três Lagoas: R$ ${latestTL.preco_medio_revenda.toFixed(2)}/L. ${dbStatusLabel}.`;
+      `${tlLabel}. ${dbStatusLabel}.`;
+
+    const shouldNotify =
+      req?.nextUrl?.searchParams?.get('notify') === '1' ||
+      req?.nextUrl?.searchParams?.get('notify') === 'true';
+
+    let alertDispatch = undefined;
+    if (shouldNotify) {
+      alertDispatch = await evaluateAndDispatchAnpAlerts({
+        anpRows: allDbRecords,
+        sourceLabel: 'Sincronização ANP',
+      });
+    }
 
     return NextResponse.json({
       success: true,
@@ -548,6 +451,7 @@ export async function POST(req: NextRequest) {
       recordTresLagoas: latestTL,
       syncedRecords: extractedRecords,
       allRecords: allDbRecords,
+      alertDispatch,
       stats: {
         totalLinksFound: allLinks.length,
         linksDownloaded: linksToDownload.length,
@@ -560,18 +464,30 @@ export async function POST(req: NextRequest) {
       },
       message: msg,
     });
-  } catch (err: any) {
+  } catch (err: unknown) {
     console.error('Erro na sincronização ANP:', err);
     return NextResponse.json(
       {
         success: false,
-        error: err?.message || 'Erro desconhecido ao sincronizar com a ANP',
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Erro interno ao sincronizar com o portal oficial da ANP',
       },
       { status: 500 }
     );
   }
 }
 
-export async function GET(req: NextRequest) {
-  return POST(req);
+export async function GET() {
+  return NextResponse.json(
+    {
+      success: false,
+      error: 'Método GET não permitido para sincronização com mutação. Utilize POST autenticado.',
+    },
+    {
+      status: 405,
+      headers: { Allow: 'POST' },
+    }
+  );
 }

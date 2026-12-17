@@ -18,17 +18,18 @@ import {
 } from 'lucide-react';
 import {
   INITIAL_AUDIT_RECORDS,
+  INITIAL_CONTRACTS,
   WorkspaceView,
   computeTariffMemory,
   formatBrl,
   formatContractVigency,
+  formatIsoDateBr,
   getContractEffectiveAnpScope,
   isContractVigenciaAtiva,
   type AnpScopeKey,
   type AuditRecord,
   type Contract,
 } from '@/lib/contracts-data';
-import { ENTERPRISE_CONTRACTS } from '@/lib/contractsData';
 import { ALL_INITIAL_ANP_HISTORY } from '@/lib/anpHistoryData';
 import { mapSupabaseRowToAnpRecord, type SupabaseAnpRow } from '@/lib/anpServerUtils';
 import { mergeAndSortAnpRecords } from '@/lib/anpUtils';
@@ -37,20 +38,20 @@ import { EASE_OUT_SMOOTH } from '@/lib/motion-presets';
 import {
   STORAGE_KEYS,
   getStoredItem,
-  mergeContractsWithDefaults,
+  purgeSensitiveBrowserStorage,
   sanitizeStoredAnpData,
   setStoredItem,
 } from '@/lib/storage';
-import type { AnpPriceRecord, ContractConfig, HomologationRecord } from '@/lib/types';
+import type { AnpPriceRecord } from '@/lib/types';
 import {
   anpScopeToKey,
   buildDynamicAnpScopeMap,
-  contractConfigToUiContract,
-  homologationToAuditRecord,
   keyToAnpScope,
 } from '@/lib/ui-adapters';
+import { AlertsView } from './AlertsView';
 import { AnimatedNumber } from './AnimatedNumber';
 import { BrandLogo } from './BrandLogo';
+import { ContractsView } from './ContractsView';
 import { MemoriaView } from './MemoriaView';
 import { AnpHistoryView } from './AnpHistoryView';
 import { PrintDossier } from './PrintDossier';
@@ -66,17 +67,20 @@ const NAV_ITEMS: {
   { id: 'alertas', label: 'Alertas por E-mail', icon: Bell },
 ];
 
-const INITIAL_UI_CONTRACTS: Contract[] = ENTERPRISE_CONTRACTS.map(contractConfigToUiContract);
-
 export function WorkspaceApp() {
   const prefersReduced = useReducedMotion();
 
-  const [contracts, setContracts] = useState<Contract[]>(INITIAL_UI_CONTRACTS);
-  const [selectedId, setSelectedId] = useState<string>(INITIAL_UI_CONTRACTS[0].id);
+  const [contracts, setContracts] = useState<Contract[]>(INITIAL_CONTRACTS);
+  const [selectedId, setSelectedId] = useState<string>(INITIAL_CONTRACTS[0].id);
   const [scope, setScope] = useState<AnpScopeKey>('TL');
   const [view, setView] = useState<WorkspaceView>('memoria');
   const [anpRecords, setAnpRecords] = useState<AnpPriceRecord[]>(ALL_INITIAL_ANP_HISTORY);
   const [auditRecords, setAuditRecords] = useState<AuditRecord[]>(INITIAL_AUDIT_RECORDS);
+
+  const [isAdminUnlocked, setIsAdminUnlocked] = useState(false);
+  const [pinConfigured, setPinConfigured] = useState(false);
+  const [contractsMasked, setContractsMasked] = useState(false);
+  const [operatorName, setOperatorName] = useState('Gestão Contratual');
 
   const [isDark, setIsDark] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -97,12 +101,61 @@ export function WorkspaceApp() {
     }, 3000);
   }, []);
 
-  // Hydrate theme, contracts, ANP localStorage + live Supabase /api/anp-history
+  const refreshContractsFromServer = useCallback(async (signal?: AbortSignal) => {
+    try {
+      const res = await fetch('/api/contracts', {
+        cache: 'no-store',
+        credentials: 'same-origin',
+        signal,
+      });
+      if (!res.ok) return;
+      const payload = await res.json();
+      if (!payload?.success || signal?.aborted) return;
+
+      setIsAdminUnlocked(Boolean(payload.authenticated));
+      setPinConfigured(Boolean(payload.pinConfigured));
+      setContractsMasked(Boolean(payload.masked));
+
+      if (Array.isArray(payload.contracts) && payload.contracts.length > 0) {
+        const fetchedContracts = payload.contracts as Contract[];
+        setContracts(fetchedContracts);
+        setSelectedId((prevId) => {
+          const params = new URLSearchParams(window.location.search);
+          const queryContractId = params.get('contract');
+          if (queryContractId && fetchedContracts.some((c) => c.id === queryContractId)) {
+            return queryContractId;
+          }
+          if (fetchedContracts.some((c) => c.id === prevId)) {
+            return prevId;
+          }
+          const storedActiveId = getStoredItem<string>(
+            STORAGE_KEYS.ACTIVE_CONTRACT_ID,
+            fetchedContracts[0].id
+          );
+          return fetchedContracts.some((c) => c.id === storedActiveId)
+            ? storedActiveId
+            : fetchedContracts[0].id;
+        });
+      }
+
+      if (Array.isArray(payload.auditRecords) && payload.auditRecords.length > 0) {
+        setAuditRecords(payload.auditRecords as AuditRecord[]);
+      }
+    } catch {
+      // Mantém estado atual caso offline
+    }
+  }, []);
+
+  // Hydrate theme, server contracts (/api/contracts), ANP localStorage + live Supabase /api/anp-history
   useEffect(() => {
     let active = true;
+    const contractsController = new AbortController();
 
     const rafId = window.requestAnimationFrame(() => {
       try {
+        // 0. Expurga dados sensíveis/legados do Web Storage (LGPD + Single Source of Truth)
+        purgeSensitiveBrowserStorage();
+
         // 1. Theme
         const storedTheme = getStoredItem<'dark' | 'light' | null>(STORAGE_KEYS.THEME, null);
         const prefersDark =
@@ -113,47 +166,17 @@ export function WorkspaceApp() {
         setIsDark(prefersDark);
         document.documentElement.classList.toggle('dark', prefersDark);
 
-        // 2. Contracts (merged with defaults)
-        const storedConfigs = getStoredItem<ContractConfig[]>(
-          STORAGE_KEYS.CONTRACTS,
-          ENTERPRISE_CONTRACTS
-        );
-        const mergedConfigs = mergeContractsWithDefaults(storedConfigs);
-        setStoredItem(STORAGE_KEYS.CONTRACTS, mergedConfigs);
-        const uiContracts = mergedConfigs.map(contractConfigToUiContract);
-        setContracts(uiContracts);
-
-        // 3. Active Contract & ANP Scope (supporting optional URL query params)
+        // 2. ANP Scope (supporting optional URL query params)
         const params = new URLSearchParams(window.location.search);
-        const queryContractId = params.get('contract');
         const queryScope = params.get('scope');
-
-        const storedActiveId = getStoredItem<string>(
-          STORAGE_KEYS.ACTIVE_CONTRACT_ID,
-          uiContracts[0]?.id || 'ct-eldorado'
-        );
-        const resolvedId =
-          queryContractId && uiContracts.some((c) => c.id === queryContractId)
-            ? queryContractId
-            : uiContracts.some((c) => c.id === storedActiveId)
-              ? storedActiveId
-              : uiContracts[0]?.id || 'ct-eldorado';
-        setSelectedId(resolvedId);
-
-        const resolvedConfig =
-          mergedConfigs.find((c) => c.id === resolvedId) || mergedConfigs[0];
-
         if (queryScope === 'TL' || queryScope === 'MS') {
           setScope(queryScope);
         } else {
-          const storedScope = getStoredItem(
-            STORAGE_KEYS.ANP_SCOPE,
-            resolvedConfig?.defaultAnpScope || 'TRES_LAGOAS'
-          );
+          const storedScope = getStoredItem(STORAGE_KEYS.ANP_SCOPE, 'TRES_LAGOAS');
           setScope(anpScopeToKey(storedScope));
         }
 
-        // 4. ANP Records (localStorage sanitized + merged)
+        // 3. ANP Records (localStorage sanitized + merged)
         const storedAnp = getStoredItem<AnpPriceRecord[]>(
           STORAGE_KEYS.ANP_DATA,
           ALL_INITIAL_ANP_HISTORY
@@ -165,22 +188,10 @@ export function WorkspaceApp() {
         setAnpRecords(sanitizedAnp);
         setStoredItem(STORAGE_KEYS.ANP_DATA, sanitizedAnp);
 
-        // 5. Homologation / Audit records
-        const storedHomologations = getStoredItem<HomologationRecord[]>(
-          STORAGE_KEYS.HOMOLOGATION_RECORDS,
-          []
-        );
-        if (Array.isArray(storedHomologations) && storedHomologations.length > 0) {
-          setAuditRecords(
-            storedHomologations.map((rec) =>
-              homologationToAuditRecord(rec, resolvedConfig?.contractNumber)
-            )
-          );
-        }
+        // 4. Hidratação canônica de contratos e trilha de auditoria no backend
+        void refreshContractsFromServer(contractsController.signal);
 
-        // 6. Live hydration from Supabase /api/anp-history
-        const baseP0 = resolvedConfig?.baseP0 || 5.96;
-        const threshold = resolvedConfig?.triggerThreshold || 0.08;
+        // 5. Live hydration from Supabase /api/anp-history
         fetch('/api/anp-history', { cache: 'no-store' })
           .then((res) => (res.ok ? res.json() : null))
           .then((payload) => {
@@ -193,7 +204,7 @@ export function WorkspaceApp() {
               return;
             }
             const dbMapped = (payload.records as SupabaseAnpRow[]).map((row) =>
-              mapSupabaseRowToAnpRecord(row, baseP0, threshold)
+              mapSupabaseRowToAnpRecord(row, 5.96, 0.08)
             );
             setAnpRecords((prev) => {
               const merged = mergeAndSortAnpRecords(dbMapped, prev);
@@ -212,10 +223,11 @@ export function WorkspaceApp() {
 
     return () => {
       active = false;
+      contractsController.abort();
       window.cancelAnimationFrame(rafId);
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     };
-  }, []);
+  }, [refreshContractsFromServer]);
 
   const toggleTheme = () => {
     setIsDark((prev) => {
@@ -264,6 +276,241 @@ export function WorkspaceApp() {
     notify('Contrato ativo alterado.');
   };
 
+  const handleUnlockContractsPin = useCallback(
+    async (pin: string): Promise<{ ok: boolean; error?: string }> => {
+      try {
+        const res = await fetch('/api/contracts', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'verify-pin', pin: pin.trim() }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data?.success) {
+          return {
+            ok: false,
+            error: data?.error || 'PIN administrativo incorreto.',
+          };
+        }
+        setIsAdminUnlocked(true);
+        setPinConfigured(true);
+        setContractsMasked(false);
+        if (Array.isArray(data.contracts) && data.contracts.length > 0) {
+          setContracts(data.contracts as Contract[]);
+        }
+        if (Array.isArray(data.auditRecords) && data.auditRecords.length > 0) {
+          setAuditRecords(data.auditRecords as AuditRecord[]);
+        }
+        notify('Edição de contratos desbloqueada por PIN administrativo.');
+        return { ok: true };
+      } catch {
+        return { ok: false, error: 'Erro de conexão ao validar PIN no servidor.' };
+      }
+    },
+    [notify]
+  );
+
+  const handleLockAdminSession = useCallback(async () => {
+    try {
+      await fetch('/api/contracts', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'logout' }),
+      });
+    } catch {
+      // Ignora erro local de rede
+    }
+    setIsAdminUnlocked(false);
+    await refreshContractsFromServer();
+    notify('Sessão administrativa bloqueada.');
+  }, [notify, refreshContractsFromServer]);
+
+  const handleAlertsAuthChange = useCallback(
+    (authenticated: boolean) => {
+      setIsAdminUnlocked((prev) => {
+        if (prev !== authenticated) {
+          void refreshContractsFromServer();
+        }
+        return authenticated;
+      });
+    },
+    [refreshContractsFromServer]
+  );
+
+  const handleSaveContract = async (updated: Contract): Promise<boolean> => {
+    try {
+      const res = await fetch('/api/contracts', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'update',
+          contract: updated,
+          operador: operatorName.trim() || 'Gestão Contratual',
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+
+      if (res.status === 401) {
+        setIsAdminUnlocked(false);
+        notify(data?.error || 'Sessão expirada. Informe o PIN administrativo.');
+        return false;
+      }
+
+      if (!res.ok || !data?.success) {
+        notify(data?.error || 'Não foi possível salvar os parâmetros contratuais.');
+        return false;
+      }
+
+      if (Array.isArray(data.contracts) && data.contracts.length > 0) {
+        setContracts(data.contracts as Contract[]);
+      }
+      if (data.auditRecord) {
+        setAuditRecords((prev) => [data.auditRecord as AuditRecord, ...prev]);
+      }
+      notify(`Parâmetros de ${updated.shortCode} salvos e auditados no servidor.`);
+      return true;
+    } catch {
+      notify('Erro de comunicação com a API de contratos.');
+      return false;
+    }
+  };
+
+  const handleCreateContract = async (
+    created: Contract,
+    closeSourceId?: string
+  ): Promise<boolean> => {
+    try {
+      const res = await fetch('/api/contracts', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'create',
+          contract: created,
+          closeSourceId,
+          operador: operatorName.trim() || 'Gestão Contratual',
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+
+      if (res.status === 401) {
+        setIsAdminUnlocked(false);
+        notify(data?.error || 'Sessão expirada. Informe o PIN administrativo.');
+        return false;
+      }
+
+      if (!res.ok || !data?.success) {
+        notify(data?.error || 'Não foi possível criar o contrato no servidor.');
+        return false;
+      }
+
+      if (Array.isArray(data.contracts) && data.contracts.length > 0) {
+        setContracts(data.contracts as Contract[]);
+      }
+      if (data.auditRecord) {
+        setAuditRecords((prev) => [data.auditRecord as AuditRecord, ...prev]);
+      }
+      const nextId = (data.contract as Contract | undefined)?.id || created.id;
+      setSelectedId(nextId);
+      setStoredItem(STORAGE_KEYS.ACTIVE_CONTRACT_ID, nextId);
+      notify(`Contrato ${created.shortCode} adicionado e auditado.`);
+      return true;
+    } catch {
+      notify('Erro de comunicação com a API de contratos.');
+      return false;
+    }
+  };
+
+  const handleDeleteContract = async (id: string): Promise<boolean> => {
+    if (contracts.length <= 1) {
+      notify('É necessário manter ao menos 1 contrato no portfólio.');
+      return false;
+    }
+    const target = contracts.find((c) => c.id === id);
+
+    try {
+      const res = await fetch('/api/contracts', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'delete',
+          id,
+          operador: operatorName.trim() || 'Gestão Contratual',
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+
+      if (res.status === 401) {
+        setIsAdminUnlocked(false);
+        notify(data?.error || 'Sessão expirada. Informe o PIN administrativo.');
+        return false;
+      }
+
+      if (!res.ok || !data?.success || !Array.isArray(data.contracts)) {
+        notify(data?.error || 'Não foi possível excluir o contrato.');
+        return false;
+      }
+
+      const nextList = data.contracts as Contract[];
+      setContracts(nextList);
+      if (data.auditRecord) {
+        setAuditRecords((prev) => [data.auditRecord as AuditRecord, ...prev]);
+      }
+      if (selectedId === id && nextList[0]?.id) {
+        setSelectedId(nextList[0].id);
+        setStoredItem(STORAGE_KEYS.ACTIVE_CONTRACT_ID, nextList[0].id);
+      }
+      notify(`Contrato ${target?.shortCode || ''} excluído e registrado em auditoria.`);
+      return true;
+    } catch {
+      notify('Erro de comunicação com a API de contratos.');
+      return false;
+    }
+  };
+
+  const handleResetContracts = async (): Promise<boolean> => {
+    try {
+      const res = await fetch('/api/contracts', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'reset',
+          operador: operatorName.trim() || 'Gestão Contratual',
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+
+      if (res.status === 401) {
+        setIsAdminUnlocked(false);
+        notify(data?.error || 'Sessão expirada. Informe o PIN administrativo.');
+        return false;
+      }
+
+      if (!res.ok || !data?.success || !Array.isArray(data.contracts)) {
+        notify(data?.error || 'Não foi possível restaurar o portfólio padrão.');
+        return false;
+      }
+
+      const nextList = data.contracts as Contract[];
+      setContracts(nextList);
+      if (data.auditRecord) {
+        setAuditRecords((prev) => [data.auditRecord as AuditRecord, ...prev]);
+      }
+      const firstId = nextList[0]?.id || INITIAL_CONTRACTS[0].id;
+      setSelectedId(firstId);
+      setStoredItem(STORAGE_KEYS.ACTIVE_CONTRACT_ID, firstId);
+      notify('Carteira de contratos restaurada e auditada no servidor.');
+      return true;
+    } catch {
+      notify('Erro de comunicação com a API de contratos.');
+      return false;
+    }
+  };
+
   const handleChangeScope = (nextScope: AnpScopeKey) => {
     if (nextScope === scope) return;
     setScope(nextScope);
@@ -291,6 +538,7 @@ export function WorkspaceApp() {
     try {
       const res = await fetch('/api/sync-anp', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           baseP0: activeContract.p0,
@@ -304,9 +552,12 @@ export function WorkspaceApp() {
         return;
       }
 
-      const incomingRows: SupabaseAnpRow[] = Array.isArray(data.allSyncedRecords)
-        ? data.allSyncedRecords
-        : [data.recordMS, data.recordTL].filter(Boolean);
+      const incomingRows: SupabaseAnpRow[] =
+        Array.isArray(data.allRecords) && data.allRecords.length > 0
+          ? data.allRecords
+          : Array.isArray(data.syncedRecords) && data.syncedRecords.length > 0
+            ? data.syncedRecords
+            : [data.recordMS, data.recordTresLagoas, data.recordTL].filter(Boolean);
 
       if (incomingRows.length > 0) {
         const mapped = incomingRows.map((row) =>
@@ -319,10 +570,20 @@ export function WorkspaceApp() {
         });
       }
 
+      const latestScopeRow: SupabaseAnpRow | undefined =
+        scope === 'MS'
+          ? data.recordMS || incomingRows[0]
+          : data.recordTresLagoas || data.recordMS || incomingRows[0];
+      const syncedCollectionBr = latestScopeRow?.data_fim_semana
+        ? formatIsoDateBr(String(latestScopeRow.data_fim_semana).slice(0, 10))
+        : '';
+
       const now = new Date();
       const hh = String(now.getHours()).padStart(2, '0');
       const mm = String(now.getMinutes()).padStart(2, '0');
-      setLastSyncNote(`Coleta ${activeAnp.collectionDate} · Sincronizado às ${hh}:${mm}`);
+      setLastSyncNote(
+        `Coleta ${syncedCollectionBr || activeAnp.collectionDate} · Sincronizado às ${hh}:${mm}`
+      );
       notify(data.message || 'Boletim oficial da ANP sincronizado com o Supabase.');
     } catch {
       notify('Não foi possível conectar à API de sincronização ANP.');
@@ -649,26 +910,37 @@ export function WorkspaceApp() {
                   />
                 )}
                 {view === 'contratos' && (
-                  <div className="rounded-xl border border-dashed border-[#d0d7d3] dark:border-[#2a332f] bg-[#f8faf9] dark:bg-[#151c19] p-8 text-center space-y-2">
-                    <SlidersHorizontal className="w-6 h-6 text-[#167a45] dark:text-[#22a861] mx-auto" />
-                    <h2 className="font-[family-name:var(--font-display)] text-[17px] font-semibold text-[#111614] dark:text-[#f1f5f3]">
-                      Contratos e Histórico (Etapa 2)
-                    </h2>
-                    <p className="text-[13.5px] text-[#56615b] dark:text-[#93a098] max-w-md mx-auto">
-                      A gestão completa de contratos (criação, edição de parâmetros P0/tarifas, duplicação e histórico de homologações) será ativada na próxima etapa após validação desta interface.
-                    </p>
-                  </div>
+                  <ContractsView
+                    contracts={contracts}
+                    activeContract={activeContract}
+                    anp={activeAnp}
+                    baseAnpScope={anpScopeMap[scope]}
+                    calc={calc}
+                    auditRecords={auditRecords}
+                    isAdminUnlocked={isAdminUnlocked}
+                    pinConfigured={pinConfigured}
+                    contractsMasked={contractsMasked}
+                    operatorName={operatorName}
+                    onChangeOperatorName={setOperatorName}
+                    onUnlockPin={handleUnlockContractsPin}
+                    onLockSession={handleLockAdminSession}
+                    onSelectContract={handleSelectContract}
+                    onSaveContract={handleSaveContract}
+                    onCreateContract={handleCreateContract}
+                    onDeleteContract={handleDeleteContract}
+                    onResetContracts={handleResetContracts}
+                  />
                 )}
                 {view === 'alertas' && (
-                  <div className="rounded-xl border border-dashed border-[#d0d7d3] dark:border-[#2a332f] bg-[#f8faf9] dark:bg-[#151c19] p-8 text-center space-y-2">
-                    <Bell className="w-6 h-6 text-[#167a45] dark:text-[#22a861] mx-auto" />
-                    <h2 className="font-[family-name:var(--font-display)] text-[17px] font-semibold text-[#111614] dark:text-[#f1f5f3]">
-                      Alertas por E-mail (Etapa 2)
-                    </h2>
-                    <p className="text-[13.5px] text-[#56615b] dark:text-[#93a098] max-w-md mx-auto">
-                      O painel de destinatários, desbloqueio por PIN administrativo, disparo SMTP e histórico de alertas via Supabase será ativado na Etapa 2.
-                    </p>
-                  </div>
+                  <AlertsView
+                    contracts={contracts}
+                    activeContract={activeContract}
+                    anp={activeAnp}
+                    baseAnpScope={anpScopeMap[scope]}
+                    calc={calc}
+                    onNotify={notify}
+                    onAuthChange={handleAlertsAuthChange}
+                  />
                 )}
               </motion.div>
             </AnimatePresence>

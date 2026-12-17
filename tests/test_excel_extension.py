@@ -152,6 +152,25 @@ def _executar_validacoes(wb, test_filename):
                 ET.fromstring(z.read(name))
     print("   * Todos os arquivos XML internos são perfeitamente válidos e bem formados!")
 
+    # 7. Validar Proteção contra Formula Injection (CWE-1236) e Ausência de Fabricação Sintética TL
+    print("7. Validando proteção anti-Formula Injection e integridade sem fabricação sintética...")
+    wb_sec = gerar_workbook_excel_completo(
+        semanas_ms=[{"w": 1, "period": "04/01 a 10/01/2026", "y": 2026, "m": 1, "p": 6.03, "min": 5.74, "max": 6.19, "p0": 5.96, "postos": 18}],
+        semanas_tl=[],
+        base_p0=5.96,
+        cliente="=WEBSERVICE('http://evil')",
+        fase_contrato="=HYPERLINK('http://evil','Click')",
+        threshold_pct=8.0,
+    )
+    ws_sec_base = wb_sec["Base ANP 2026"]
+    assert ws_sec_base["B3"].data_type == "s", f"Célula B3 deveria ser string ('s'), obteve {ws_sec_base['B3'].data_type}"
+    assert str(ws_sec_base["B3"].value).startswith("'=HYPERLINK"), f"Fórmula não neutralizada: {ws_sec_base['B3'].value}"
+
+    ws_sec_lpc = wb_sec["Histórico Planilha ANP"]
+    # Apenas 1 cabeçalho + 1 linha MS = max_row 2 (nenhuma linha sintética de Três Lagoas criada!)
+    assert ws_sec_lpc.max_row == 2, f"Não deveria criar linha sintética TL quando semanas_tl=[], max_row={ws_sec_lpc.max_row}"
+    print("   * Anti-Formula Injection e bloqueio de preço sintético validados com sucesso!")
+
     print("=" * 70)
     print("TODOS OS TESTES PASSARAM COM 100% DE SUCESSO!")
     print("=" * 70)

@@ -5,7 +5,7 @@
  * =============================================================================
  */
 
-import {
+import type {
   TipoGatilho,
   StatusGatilho,
   ServicoTarifario,

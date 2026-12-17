@@ -1,39 +1,57 @@
-import { NextResponse } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import * as XLSX from 'xlsx';
-import { generateExcelWithOpenpyxl } from '@/lib/exportPythonBridge';
+import { authorizeAdminApiRequest } from '@/lib/adminSecurity';
+import { ALL_INITIAL_ANP_HISTORY } from '@/lib/anpHistoryData';
 import {
-  querySupabaseAnp2026,
   buildConsolidatedRows2026,
   buildExtendedAnpWorkbook,
+  querySupabaseAnp2026,
 } from '@/lib/excelExport';
-import { INITIAL_ANP_HISTORY } from '@/lib/anpHistoryData';
+import { generateExcelWithOpenpyxl } from '@/lib/exportPythonBridge';
+import {
+  sanitizeDownloadFilename,
+  validateExportParameters,
+} from '@/lib/spreadsheetSecurity';
+import type { AnpPriceRecord } from '@/lib/types';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
 
-/**
- * Endpoint de backend Serverless para exportação oficial da planilha ANP 2026.
- * Rota: GET ou POST /api/export-anp
- */
-export async function GET(request: Request) {
+export async function GET(request: NextRequest) {
+  const auth = authorizeAdminApiRequest(request);
+  if (!auth.authorized) {
+    return NextResponse.json(
+      { sucesso: false, erro: 'Acesso restrito. Desbloqueie a sessão administrativa com o PIN.' },
+      { status: 401 }
+    );
+  }
+
   try {
     const { searchParams } = new URL(request.url);
-    const ano = searchParams.get('ano') || '2026';
-    const baseP0 = Number(searchParams.get('baseP0')) || 5.96;
-    const cliente = searchParams.get('cliente') || 'CASAGRANDE';
-    const fase = searchParams.get('fase') || 'Vigente';
-    const threshold = Number(searchParams.get('threshold')) || 8.0;
+    const validated = validateExportParameters({
+      ano: searchParams.get('ano') ?? '2026',
+      baseP0: searchParams.get('baseP0'),
+      cliente: searchParams.get('cliente'),
+      fase: searchParams.get('fase'),
+      threshold: searchParams.get('threshold'),
+    });
 
-    // 1. Tentar gerar com Python Openpyxl (contém gráficos nativos)
+    if (!validated.ok) {
+      return NextResponse.json({ sucesso: false, erro: validated.error }, { status: 400 });
+    }
+
     const pythonBuffer = await generateExcelWithOpenpyxl({
-      baseP0,
-      cliente,
-      fase,
-      threshold,
+      baseP0: validated.baseP0,
+      cliente: validated.cliente,
+      fase: validated.fase,
+      threshold: validated.threshold,
     });
 
     const dataIso = new Date().toISOString().slice(0, 10);
-    const filename = `Historico_Oficial_ANP_${ano}_Diesel_MS_Tres_Lagoas_${dataIso}.xlsx`;
+    const filename = sanitizeDownloadFilename(
+      `Historico_Oficial_ANP_${validated.ano}_Diesel_MS_Tres_Lagoas_${dataIso}.xlsx`,
+      `Historico_Oficial_ANP_${dataIso}.xlsx`
+    );
 
     if (pythonBuffer && pythonBuffer.length > 1000) {
       return new Response(new Uint8Array(pythonBuffer), {
@@ -42,14 +60,21 @@ export async function GET(request: Request) {
           'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
           'Content-Disposition': `attachment; filename="${filename}"`,
           'Cache-Control': 'no-store, max-age=0',
+          'X-Content-Type-Options': 'nosniff',
         },
       });
     }
 
-    // 2. Fallback com SheetJS
     const dbRows = await querySupabaseAnp2026();
-    const rows = buildConsolidatedRows2026(INITIAL_ANP_HISTORY, dbRows);
-    const wb = buildExtendedAnpWorkbook(rows, INITIAL_ANP_HISTORY, baseP0, cliente, fase, threshold);
+    const rows = buildConsolidatedRows2026(ALL_INITIAL_ANP_HISTORY, dbRows);
+    const wb = buildExtendedAnpWorkbook(
+      rows,
+      ALL_INITIAL_ANP_HISTORY,
+      validated.baseP0,
+      validated.cliente,
+      validated.fase,
+      validated.threshold
+    );
     const buffer = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
 
     return new Response(new Uint8Array(buffer), {
@@ -58,39 +83,64 @@ export async function GET(request: Request) {
         'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
         'Content-Disposition': `attachment; filename="${filename}"`,
         'Cache-Control': 'no-store, max-age=0',
+        'X-Content-Type-Options': 'nosniff',
       },
     });
-  } catch (err: any) {
+  } catch (err: unknown) {
     console.error('Erro na geração do Excel ANP:', err);
     return NextResponse.json(
-      {
-        sucesso: false,
-        erro: err?.message || 'Falha ao gerar arquivo Excel da ANP',
-      },
+      { sucesso: false, erro: 'Falha interna ao gerar arquivo Excel da ANP.' },
       { status: 500 }
     );
   }
 }
 
-export async function POST(request: Request) {
-  try {
-    const body = await request.json().catch(() => ({}));
-    const baseP0 = Number(body.baseP0) || 5.96;
-    const cliente = String(body.cliente || 'CASAGRANDE');
-    const fase = String(body.fase || 'Vigente');
-    const threshold = Number(body.threshold) || 8.0;
-    const anpHistory = body.anpHistory || INITIAL_ANP_HISTORY;
+export async function POST(request: NextRequest) {
+  const auth = authorizeAdminApiRequest(request);
+  if (!auth.authorized) {
+    return NextResponse.json(
+      { sucesso: false, erro: 'Acesso restrito. Desbloqueie a sessão administrativa com o PIN.' },
+      { status: 401 }
+    );
+  }
 
-    // 1. Tentar gerar com Python Openpyxl
+  try {
+    const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+    const validated = validateExportParameters({
+      ano: body.ano ?? '2026',
+      baseP0: body.baseP0,
+      cliente: body.cliente,
+      fase: body.fase,
+      threshold: body.threshold,
+    });
+
+    if (!validated.ok) {
+      return NextResponse.json({ sucesso: false, erro: validated.error }, { status: 400 });
+    }
+
+    if (Array.isArray(body.anpHistory) && body.anpHistory.length > 300) {
+      return NextResponse.json(
+        { sucesso: false, erro: 'Quantidade de registros em anpHistory excede o limite de 300.' },
+        { status: 413 }
+      );
+    }
+
+    const anpHistory = Array.isArray(body.anpHistory)
+      ? (body.anpHistory as AnpPriceRecord[])
+      : ALL_INITIAL_ANP_HISTORY;
+
     const pythonBuffer = await generateExcelWithOpenpyxl({
-      baseP0,
-      cliente,
-      fase,
-      threshold,
+      baseP0: validated.baseP0,
+      cliente: validated.cliente,
+      fase: validated.fase,
+      threshold: validated.threshold,
     });
 
     const dataIso = new Date().toISOString().slice(0, 10);
-    const filename = `Historico_Oficial_ANP_2026_Diesel_MS_Tres_Lagoas_${dataIso}.xlsx`;
+    const filename = sanitizeDownloadFilename(
+      `Historico_Oficial_ANP_${validated.ano}_Diesel_MS_Tres_Lagoas_${dataIso}.xlsx`,
+      `Historico_Oficial_ANP_${dataIso}.xlsx`
+    );
 
     if (pythonBuffer && pythonBuffer.length > 1000) {
       return new Response(new Uint8Array(pythonBuffer), {
@@ -99,14 +149,21 @@ export async function POST(request: Request) {
           'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
           'Content-Disposition': `attachment; filename="${filename}"`,
           'Cache-Control': 'no-store, max-age=0',
+          'X-Content-Type-Options': 'nosniff',
         },
       });
     }
 
-    // 2. Fallback SheetJS
     const dbRows = await querySupabaseAnp2026();
     const rows = buildConsolidatedRows2026(anpHistory, dbRows);
-    const wb = buildExtendedAnpWorkbook(rows, anpHistory, baseP0, cliente, fase, threshold);
+    const wb = buildExtendedAnpWorkbook(
+      rows,
+      anpHistory,
+      validated.baseP0,
+      validated.cliente,
+      validated.fase,
+      validated.threshold
+    );
     const buffer = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
 
     return new Response(new Uint8Array(buffer), {
@@ -115,12 +172,13 @@ export async function POST(request: Request) {
         'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
         'Content-Disposition': `attachment; filename="${filename}"`,
         'Cache-Control': 'no-store, max-age=0',
+        'X-Content-Type-Options': 'nosniff',
       },
     });
-  } catch (err: any) {
+  } catch (err: unknown) {
     console.error('Erro na rota POST /api/export-anp:', err);
     return NextResponse.json(
-      { sucesso: false, erro: err?.message || 'Falha ao processar exportação ANP' },
+      { sucesso: false, erro: 'Falha interna ao processar exportação ANP.' },
       { status: 500 }
     );
   }

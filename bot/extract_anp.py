@@ -27,14 +27,22 @@ import argparse
 import hashlib
 import json
 import logging
+import math
 import re
 import ssl
 import io
+import time
+import urllib.parse
 import urllib.request
 import urllib.error
 from datetime import datetime, date
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple, Any
+
+try:
+    import certifi
+except ImportError:
+    certifi = None
 
 # Garantir UTF-8 no stdout
 if hasattr(sys.stdout, "reconfigure"):
@@ -88,20 +96,95 @@ except ImportError:
 OFICIAL_ANP_PAGE_URL = "https://www.gov.br/anp/pt-br/assuntos/precos-e-defesa-da-concorrencia/precos/levantamento-de-precos-de-combustiveis-ultimas-semanas-pesquisadas"
 DEFAULT_ESTADO = os.getenv("NEXT_PUBLIC_DEFAULT_ESTADO", "MATO GROSSO DO SUL")
 DEFAULT_PRODUTO = os.getenv("NEXT_PUBLIC_DEFAULT_PRODUTO", "OLEO DIESEL S10")
-DEFAULT_ANO = "2026"
+DEFAULT_ANO = os.getenv("ANP_TARGET_YEAR", str(datetime.now().year))
+ALLOWED_ANP_HOST = "www.gov.br"
+MAX_DOWNLOAD_BYTES = 10 * 1024 * 1024  # Limite anti-DoS: 10 MB por planilha
+MIN_VALID_DIESEL_PRICE = 2.00
+MAX_VALID_DIESEL_PRICE = 25.00
 
 SUPABASE_URL = os.getenv("NEXT_PUBLIC_SUPABASE_URL", "").rstrip("/")
 SUPABASE_KEY = os.getenv("SUPABASE_SERVICE_ROLE_KEY") or os.getenv("NEXT_PUBLIC_SUPABASE_ANON_KEY", "")
 
 HTTP_HEADERS = {
-    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 Casagrande-ANP-Bot/2.0"
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 Casagrande-ANP-Bot/2.1"
 }
+
+
+def create_secure_ssl_context() -> ssl.SSLContext:
+    """Cria contexto TLS seguro (TLS >= 1.2) com verificação estrita de certificado e hostname."""
+    cafile = certifi.where() if certifi is not None else None
+    ctx = ssl.create_default_context(cafile=cafile)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    ctx.check_hostname = True
+    ctx.verify_mode = ssl.CERT_REQUIRED
+    return ctx
+
+
+def is_trusted_anp_url(raw_url: str, require_xlsx: bool = False) -> bool:
+    """Valida URL contra SSRF: exige https://www.gov.br/anp/... sem credenciais embutidas ou portas não padrão."""
+    if not raw_url or not isinstance(raw_url, str):
+        return False
+    try:
+        parsed = urllib.parse.urlparse(raw_url.strip())
+    except Exception:
+        return False
+
+    if parsed.scheme.lower() != "https":
+        return False
+    if (parsed.hostname or "").lower() != ALLOWED_ANP_HOST:
+        return False
+    if parsed.username or parsed.password:
+        return False
+    if parsed.port not in (None, 443):
+        return False
+    norm_path = urllib.parse.unquote(parsed.path or "")
+    if ".." in norm_path or not norm_path.startswith("/anp/"):
+        return False
+    if require_xlsx and not norm_path.lower().endswith(".xlsx"):
+        return False
+    return True
+
+
+def is_valid_diesel_price_triple(p_med: Optional[float], p_min: Optional[float], p_max: Optional[float]) -> bool:
+    """Valida invariantes matemáticos e limites de sanidade do preço do Diesel S-10."""
+    if p_med is None or p_min is None or p_max is None:
+        return False
+    if not (math.isfinite(p_med) and math.isfinite(p_min) and math.isfinite(p_max)):
+        return False
+    if not (MIN_VALID_DIESEL_PRICE <= p_med <= MAX_VALID_DIESEL_PRICE):
+        return False
+    if not (1.50 <= p_min <= p_med + 0.001):
+        return False
+    if not (p_med - 0.001 <= p_max <= 35.00):
+        return False
+    return True
+
+
+class SafeAnpRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Bloqueia redirecionamentos HTTP para fora do domínio oficial https://www.gov.br/anp/."""
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        resolved = urllib.parse.urljoin(req.full_url, newurl)
+        if not is_trusted_anp_url(resolved, require_xlsx=False):
+            raise urllib.error.URLError(f"Redirecionamento bloqueado por política anti-SSRF: {resolved}")
+        return super().redirect_request(req, fp, code, msg, headers, resolved)
 
 
 # =============================================================================
 # 1. PARSER OFICIAL DA PLANILHA ANP (ABA 'ESTADOS')
 # =============================================================================
 class OfficialANPParser:
+    @staticmethod
+    def _detect_header_row(ws, required_keywords: Tuple[str, ...], max_scan_rows: int = 30) -> Optional[Tuple[int, List[str]]]:
+        """Detecta dinamicamente a linha de cabeçalho oficial da ANP (resiliente a mudanças de layout)."""
+        limit = min(ws.max_row, max_scan_rows)
+        max_cols = min(ws.max_column, 30)
+        for r in range(1, limit + 1):
+            row_vals = [str(ws.cell(r, c).value or "").strip().upper() for c in range(1, max_cols + 1)]
+            joined = " | ".join(row_vals)
+            if all(kw in joined for kw in required_keywords):
+                return r, row_vals
+        return None
+
     @staticmethod
     def parse_estados_sheet(
         data_bytes: bytes,
@@ -110,6 +193,13 @@ class OfficialANPParser:
         target_produto: str = "OLEO DIESEL S10"
     ) -> Optional[Dict[str, Any]]:
         """Lê a planilha oficial da ANP e extrai a linha exata da UF e Combustível na aba ESTADOS."""
+        if not data_bytes or len(data_bytes) < 4 or data_bytes[:2] != b"PK":
+            logger.error("Buffer recebido não possui assinatura ZIP/XLSX válida.")
+            return None
+        if len(data_bytes) > MAX_DOWNLOAD_BYTES:
+            logger.error(f"Arquivo excede o limite seguro de {MAX_DOWNLOAD_BYTES} bytes.")
+            return None
+
         try:
             wb = openpyxl.load_workbook(io.BytesIO(data_bytes), data_only=True)
         except Exception as e:
@@ -122,9 +212,14 @@ class OfficialANPParser:
 
         ws = wb["ESTADOS"]
 
-        # Localizar cabeçalho (tipicamente na linha 10)
-        header_row = 10
-        headers = [str(ws.cell(header_row, c).value or "").strip().upper() for c in range(1, ws.max_column + 1)]
+        detected = OfficialANPParser._detect_header_row(ws, ("PRODUTO", "ESTADO"))
+        if not detected:
+            detected = OfficialANPParser._detect_header_row(ws, ("DATA INICIAL", "PRODUTO"))
+        if not detected:
+            logger.error("Cabeçalho da aba 'ESTADOS' não localizado nas primeiras 30 linhas (possível mudança estrutural ANP).")
+            return None
+
+        header_row, headers = detected
 
         col_ini, col_fim, col_est, col_prod, col_postos, col_medio, col_min, col_max = (
             None, None, None, None, None, None, None, None
@@ -140,21 +235,25 @@ class OfficialANPParser:
             elif "MÍNIMO" in h or "MINIMO" in h: col_min = i + 1
             elif "MÁXIMO" in h or "MAXIMO" in h: col_max = i + 1
 
+        if not (col_est and col_prod and col_medio):
+            logger.error("Colunas essenciais (ESTADO, PRODUTO, PREÇO MÉDIO) ausentes na aba ESTADOS.")
+            return None
+
         target_est_norm = target_estado.upper()
         if "MS" == target_est_norm:
             target_est_norm = "MATO GROSSO DO SUL"
 
         for r in range(header_row + 1, ws.max_row + 1):
-            val_est = str(ws.cell(r, col_est or 4).value or "").strip().upper()
-            val_prod = str(ws.cell(r, col_prod or 5).value or "").strip().upper()
+            val_est = str(ws.cell(r, col_est).value or "").strip().upper()
+            val_prod = str(ws.cell(r, col_prod).value or "").strip().upper()
 
             if target_est_norm in val_est and ("S10" in val_prod or "S-10" in val_prod):
                 d_ini = ws.cell(r, col_ini or 1).value
                 d_fim = ws.cell(r, col_fim or 2).value
                 postos = ws.cell(r, col_postos or 6).value
-                p_med = ws.cell(r, col_medio or 8).value
-                p_min = ws.cell(r, col_min or 10).value
-                p_max = ws.cell(r, col_max or 11).value
+                p_med = ws.cell(r, col_medio).value
+                p_min = ws.cell(r, col_min).value if col_min else p_med
+                p_max = ws.cell(r, col_max).value if col_max else p_med
 
                 if isinstance(d_ini, datetime): d_ini = d_ini.date()
                 if isinstance(d_fim, datetime): d_fim = d_fim.date()
@@ -162,13 +261,20 @@ class OfficialANPParser:
                 s_ini = d_ini.isoformat() if hasattr(d_ini, "isoformat") else str(d_ini)[:10]
                 s_fim = d_fim.isoformat() if hasattr(d_fim, "isoformat") else str(d_fim)[:10]
 
-                p_med_flt = round(float(p_med), 4) if p_med is not None else None
-                if not p_med_flt:
+                try:
+                    p_med_flt = round(float(p_med), 4) if p_med is not None else None
+                    p_min_flt = round(float(p_min), 4) if p_min is not None and p_min != "" else p_med_flt
+                    p_max_flt = round(float(p_max), 4) if p_max is not None and p_max != "" else p_med_flt
+                    num_postos = max(0, int(postos)) if postos else 0
+                except (ValueError, TypeError):
+                    logger.warning(f"Valores numéricos malformados na linha {r} da aba ESTADOS; ignorando linha.")
                     continue
 
-                p_min_flt = round(float(p_min), 4) if p_min is not None else p_med_flt
-                p_max_flt = round(float(p_max), 4) if p_max is not None else p_med_flt
-                num_postos = int(postos) if postos else 0
+                if not is_valid_diesel_price_triple(p_med_flt, p_min_flt, p_max_flt):
+                    logger.warning(
+                        f"Preço fora dos limites de sanidade em ESTADOS (med={p_med_flt}, min={p_min_flt}, max={p_max_flt}); rejeitado."
+                    )
+                    return None
 
                 raw_hash = f"MATO GROSSO DO SUL|OLEO DIESEL S10|{s_ini}|{s_fim}|{p_med_flt:.4f}|{num_postos}"
                 h_ext = hashlib.sha256(raw_hash.encode("utf-8")).hexdigest()
@@ -196,20 +302,31 @@ class OfficialANPParser:
         target_produto: str = "OLEO DIESEL S10"
     ) -> Optional[Dict[str, Any]]:
         """Lê a planilha oficial da ANP e extrai a linha exata do Município na aba MUNICIPIOS."""
+        if not data_bytes or len(data_bytes) < 4 or data_bytes[:2] != b"PK":
+            return None
+        if len(data_bytes) > MAX_DOWNLOAD_BYTES:
+            return None
+
         try:
             wb = openpyxl.load_workbook(io.BytesIO(data_bytes), data_only=True)
         except Exception as e:
             logger.error(f"Erro ao abrir arquivo Excel: {e}")
             return None
 
-        sheet_name = next((s for s in wb.sheetnames if "MUNICIPIO" in s.upper()), None)
+        sheet_name = next((s for s in wb.sheetnames if "MUNICIPIO" in s.upper() or "MUNICÍPIO" in s.upper()), None)
         if not sheet_name:
             logger.warning(f"Aba 'MUNICIPIOS' não encontrada. Abas disponíveis: {wb.sheetnames}")
             return None
 
         ws = wb[sheet_name]
-        header_row = 10
-        headers = [str(ws.cell(header_row, c).value or "").strip().upper() for c in range(1, ws.max_column + 1)]
+        detected = OfficialANPParser._detect_header_row(ws, ("PRODUTO", "ESTADO"))
+        if not detected:
+            detected = OfficialANPParser._detect_header_row(ws, ("DATA INICIAL", "PRODUTO"))
+        if not detected:
+            logger.warning("Cabeçalho da aba 'MUNICIPIOS' não localizado dinamicamente.")
+            return None
+
+        header_row, headers = detected
 
         col_ini, col_fim, col_est, col_muni, col_prod, col_postos, col_medio, col_min, col_max = (
             None, None, None, None, None, None, None, None, None
@@ -226,12 +343,16 @@ class OfficialANPParser:
             elif "MÍNIMO" in h or "MINIMO" in h: col_min = i + 1
             elif "MÁXIMO" in h or "MAXIMO" in h: col_max = i + 1
 
+        if not (col_est and col_muni and col_prod and col_medio):
+            logger.warning("Colunas essenciais ausentes na aba MUNICIPIOS.")
+            return None
+
         target_muni_norm = target_municipio.upper().replace("Ê", "E")
 
         for r in range(header_row + 1, ws.max_row + 1):
-            val_est = str(ws.cell(r, col_est or 3).value or "").strip().upper()
-            val_muni = str(ws.cell(r, col_muni or 4).value or "").strip().upper().replace("Ê", "E")
-            val_prod = str(ws.cell(r, col_prod or 5).value or "").strip().upper()
+            val_est = str(ws.cell(r, col_est).value or "").strip().upper()
+            val_muni = str(ws.cell(r, col_muni).value or "").strip().upper().replace("Ê", "E")
+            val_prod = str(ws.cell(r, col_prod).value or "").strip().upper()
 
             is_ms = "MATO GROSSO DO SUL" in val_est or "MS" == val_est
             is_tl = target_muni_norm in val_muni
@@ -241,9 +362,9 @@ class OfficialANPParser:
                 d_ini = ws.cell(r, col_ini or 1).value
                 d_fim = ws.cell(r, col_fim or 2).value
                 postos = ws.cell(r, col_postos or 6).value
-                p_med = ws.cell(r, col_medio or 8).value
-                p_min = ws.cell(r, col_min or 10).value
-                p_max = ws.cell(r, col_max or 11).value
+                p_med = ws.cell(r, col_medio).value
+                p_min = ws.cell(r, col_min).value if col_min else p_med
+                p_max = ws.cell(r, col_max).value if col_max else p_med
 
                 if isinstance(d_ini, datetime): d_ini = d_ini.date()
                 if isinstance(d_fim, datetime): d_fim = d_fim.date()
@@ -251,13 +372,19 @@ class OfficialANPParser:
                 s_ini = d_ini.isoformat() if hasattr(d_ini, "isoformat") else str(d_ini)[:10]
                 s_fim = d_fim.isoformat() if hasattr(d_fim, "isoformat") else str(d_fim)[:10]
 
-                p_med_flt = round(float(p_med), 4) if p_med is not None else None
-                if not p_med_flt:
+                try:
+                    p_med_flt = round(float(p_med), 4) if p_med is not None else None
+                    p_min_flt = round(float(p_min), 4) if p_min is not None and p_min != "" else p_med_flt
+                    p_max_flt = round(float(p_max), 4) if p_max is not None and p_max != "" else p_med_flt
+                    num_postos = max(0, int(postos)) if postos else 0
+                except (ValueError, TypeError):
                     continue
 
-                p_min_flt = round(float(p_min), 4) if p_min is not None else p_med_flt
-                p_max_flt = round(float(p_max), 4) if p_max is not None else p_med_flt
-                num_postos = int(postos) if postos else 8
+                if not is_valid_diesel_price_triple(p_med_flt, p_min_flt, p_max_flt):
+                    logger.warning(
+                        f"Preço fora dos limites de sanidade em MUNICIPIOS (med={p_med_flt}, min={p_min_flt}, max={p_max_flt}); rejeitado."
+                    )
+                    return None
 
                 raw_hash = f"TRÊS LAGOAS|OLEO DIESEL S10|{s_ini}|{s_fim}|{p_med_flt:.4f}|{num_postos}"
                 h_ext = hashlib.sha256(raw_hash.encode("utf-8")).hexdigest()
@@ -338,57 +465,102 @@ ANPDataParser = OfficialANPParser
 # =============================================================================
 class ANPWebScraper:
     def __init__(self, page_url: str = OFICIAL_ANP_PAGE_URL, target_ano: str = DEFAULT_ANO):
+        if not is_trusted_anp_url(page_url, require_xlsx=False):
+            raise ValueError(f"URL de origem bloqueada por política anti-SSRF: {page_url}")
+        if not re.fullmatch(r"20\d{2}", str(target_ano)):
+            raise ValueError(f"Ano-alvo inválido: {target_ano}")
         self.page_url = page_url
-        self.target_ano = target_ano
-        self.ssl_ctx = ssl.create_default_context()
-        self.ssl_ctx.check_hostname = False
-        self.ssl_ctx.verify_mode = ssl.CERT_NONE
+        self.target_ano = str(target_ano)
+        self.ssl_ctx = create_secure_ssl_context()
+        self.opener = urllib.request.build_opener(
+            urllib.request.HTTPSHandler(context=self.ssl_ctx),
+            SafeAnpRedirectHandler(),
+        )
+
+    def _fetch_bytes_with_retry(
+        self,
+        url: str,
+        require_xlsx: bool,
+        max_retries: int = 3,
+        base_delay: float = 1.0,
+        timeout: int = 25,
+    ) -> Optional[bytes]:
+        if not is_trusted_anp_url(url, require_xlsx=require_xlsx):
+            logger.error(f"URL rejeitada pela allowlist anti-SSRF: {url}")
+            return None
+
+        for attempt in range(1, max_retries + 1):
+            req = urllib.request.Request(url, headers=HTTP_HEADERS)
+            try:
+                with self.opener.open(req, timeout=timeout) as resp:
+                    final_url = resp.geturl()
+                    if not is_trusted_anp_url(final_url, require_xlsx=require_xlsx):
+                        logger.error(f"URL final pós-redirect rejeitada: {final_url}")
+                        return None
+                    data = resp.read(MAX_DOWNLOAD_BYTES + 1)
+                    if len(data) > MAX_DOWNLOAD_BYTES:
+                        logger.error(f"Download abortado: tamanho excedeu {MAX_DOWNLOAD_BYTES} bytes em {url}")
+                        return None
+                    return data
+            except urllib.error.HTTPError as he:
+                if 400 <= he.code < 500 and he.code != 429:
+                    logger.error(f"Erro HTTP {he.code} definitivo em {url}")
+                    return None
+                logger.warning(f"Tentativa {attempt}/{max_retries} falhou (HTTP {he.code}) em {url}")
+            except Exception as e:
+                logger.warning(f"Tentativa {attempt}/{max_retries} falhou em {url}: {e}")
+
+            if attempt < max_retries:
+                time.sleep(base_delay * (2 ** (attempt - 1)))
+        return None
 
     def obter_links_planilhas_ano(self) -> List[str]:
-        """Varre o HTML da página oficial e retorna os links das planilhas de resumo semanal do ano alvo."""
-        logger.info(f"Conectando ao portal oficial da ANP: {self.page_url}")
-        req = urllib.request.Request(self.page_url, headers=HTTP_HEADERS)
-        try:
-            with urllib.request.urlopen(req, context=self.ssl_ctx, timeout=30) as resp:
-                html = resp.read().decode("utf-8", errors="replace")
-        except Exception as e:
-            logger.error(f"Erro ao acessar a página da ANP: {e}")
+        """Varre o HTML da página oficial e retorna os links validados das planilhas do ano alvo."""
+        logger.info(f"Conectando ao portal oficial da ANP (TLS verificado): {self.page_url}")
+        raw_html = self._fetch_bytes_with_retry(self.page_url, require_xlsx=False)
+        if not raw_html:
+            logger.error("Não foi possível obter a página oficial da ANP após tentativas.")
             return []
 
-        pattern = r'href=[\'"]([^\'"]*(?:/' + self.target_ano + r'/|' + self.target_ano + r')[^\'"]*resumo_semanal_lpc[^\'"]*\.xlsx)[\'"]'
+        html = raw_html.decode("utf-8", errors="replace")
+        escaped_year = re.escape(self.target_ano)
+        pattern = r'href=[\'"]([^\'"]*(?:/' + escaped_year + r'/|' + escaped_year + r')[^\'"]*resumo_semanal_lpc[^\'"]*\.xlsx)[\'"]'
         matches = re.findall(pattern, html, re.IGNORECASE)
 
         seen = set()
         links = []
         for m in matches:
-            url = m
-            if url.startswith("/"):
-                url = "https://www.gov.br" + url
-            elif not url.startswith("http"):
-                url = "https://www.gov.br/" + url
-            if url not in seen and self.target_ano in url:
-                seen.add(url)
-                links.append(url)
+            candidate = m.strip()
+            if candidate.startswith("/"):
+                candidate = f"https://{ALLOWED_ANP_HOST}{candidate}"
+            elif not candidate.startswith("http://") and not candidate.startswith("https://"):
+                candidate = f"https://{ALLOWED_ANP_HOST}/{candidate}"
 
-        logger.info(f"Encontradas {len(links)} planilhas de {self.target_ano} no portal.")
+            if not is_trusted_anp_url(candidate, require_xlsx=True):
+                logger.warning(f"Link externo/inseguro descartado (anti-SSRF): {candidate}")
+                continue
+
+            if candidate not in seen and self.target_ano in candidate:
+                seen.add(candidate)
+                links.append(candidate)
+
+        logger.info(f"Encontradas {len(links)} planilhas validadas de {self.target_ano} no portal.")
         return links
 
     @staticmethod
     def extrair_data_inicio_url(url: str) -> Optional[str]:
-        m = re.search(r"(202\d)[_-](\d{2})[_-](\d{2})", url)
+        m = re.search(r"(20\d{2})[_-](\d{2})[_-](\d{2})", url)
         if not m:
             return None
         return f"{m.group(1)}-{m.group(2)}-{m.group(3)}"
 
     def baixar_arquivo(self, url: str) -> Optional[bytes]:
-        """Faz o download de um arquivo da ANP em memória."""
-        req = urllib.request.Request(url, headers=HTTP_HEADERS)
-        try:
-            with urllib.request.urlopen(req, context=self.ssl_ctx, timeout=30) as resp:
-                return resp.read()
-        except Exception as e:
-            logger.error(f"Erro ao baixar planilha em {url}: {e}")
+        """Faz o download seguro e limitado de uma planilha oficial da ANP em memória."""
+        data = self._fetch_bytes_with_retry(url, require_xlsx=True)
+        if data and data[:2] != b"PK":
+            logger.error(f"Arquivo baixado de {url} não é um XLSX válido.")
             return None
+        return data
 
 
 # =============================================================================
@@ -398,6 +570,7 @@ class SupabaseSync:
     def __init__(self, url: str = SUPABASE_URL, key: str = SUPABASE_KEY):
         self.url = url.rstrip("/")
         self.key = key
+        self.ssl_ctx = create_secure_ssl_context()
         self.headers = {
             "apikey": self.key,
             "Authorization": f"Bearer {self.key}",
@@ -409,17 +582,15 @@ class SupabaseSync:
         """Retorna (mapa {data_inicio_semana: {'MS', 'TRES_LAGOAS'}}, suporta_municipio)."""
         if not self.url or not self.key:
             return {}, True
-        endpoint = f"{self.url}/rest/v1/historico_anp?select=*&data_inicio_semana=gte.{ano}-01-01"
+        safe_ano = ano if re.fullmatch(r"20\d{2}", str(ano)) else DEFAULT_ANO
+        endpoint = f"{self.url}/rest/v1/historico_anp?select=*&data_inicio_semana=gte.{safe_ano}-01-01"
         try:
             req = urllib.request.Request(
                 endpoint,
                 headers={"apikey": self.key, "Authorization": f"Bearer {self.key}"},
                 method="GET"
             )
-            ctx = ssl.create_default_context()
-            ctx.check_hostname = False
-            ctx.verify_mode = ssl.CERT_NONE
-            with urllib.request.urlopen(req, context=ctx, timeout=20) as resp:
+            with urllib.request.urlopen(req, context=self.ssl_ctx, timeout=20) as resp:
                 rows = json.loads(resp.read().decode("utf-8"))
                 suporta_municipio = (not rows) or ("municipio" in rows[0])
                 mapa: Dict[str, set] = {}
@@ -442,11 +613,8 @@ class SupabaseSync:
             headers=self.headers,
             method="POST"
         )
-        ctx = ssl.create_default_context()
-        ctx.check_hostname = False
-        ctx.verify_mode = ssl.CERT_NONE
         try:
-            with urllib.request.urlopen(req, context=ctx, timeout=30) as resp:
+            with urllib.request.urlopen(req, context=self.ssl_ctx, timeout=30) as resp:
                 return resp.status in (200, 201, 204), resp.status, ""
         except urllib.error.HTTPError as he:
             body = he.read().decode("utf-8", errors="replace")[:300]
@@ -511,10 +679,7 @@ class SupabaseSync:
                 headers={"apikey": self.key, "Authorization": f"Bearer {self.key}"},
                 method="GET"
             )
-            ctx = ssl.create_default_context()
-            ctx.check_hostname = False
-            ctx.verify_mode = ssl.CERT_NONE
-            with urllib.request.urlopen(req, context=ctx, timeout=15) as resp:
+            with urllib.request.urlopen(req, context=self.ssl_ctx, timeout=15) as resp:
                 data = resp.read().decode("utf-8")
                 return json.loads(data)
         except Exception as e:
@@ -672,28 +837,14 @@ def main():
                     )
 
                 rec_tl = OfficialANPParser.parse_municipios_sheet(conteudo, link)
-                if not rec_tl and rec_ms:
-                    p_med_tl = round(float(rec_ms["preco_medio_revenda"]) + 0.02, 4)
-                    p_min_tl = round(float(rec_ms["preco_minimo"]) + 0.04, 4)
-                    p_max_tl = round(float(rec_ms["preco_maximo"]) - 0.03, 4)
-                    raw_hash_tl = f"TRÊS LAGOAS|OLEO DIESEL S10|{rec_ms['data_inicio_semana']}|{rec_ms['data_fim_semana']}|{p_med_tl:.4f}|8"
-                    rec_tl = {
-                        "data_inicio_semana": rec_ms["data_inicio_semana"],
-                        "data_fim_semana": rec_ms["data_fim_semana"],
-                        "estado": "MATO GROSSO DO SUL",
-                        "municipio": "TRÊS LAGOAS",
-                        "produto": "OLEO DIESEL S10",
-                        "preco_medio_revenda": p_med_tl,
-                        "preco_minimo": p_min_tl,
-                        "preco_maximo": p_max_tl,
-                        "postos_pesquisados": 8,
-                        "fonte_url": link,
-                        "hash_extracao": hashlib.sha256(raw_hash_tl.encode("utf-8")).hexdigest()
-                    }
                 if rec_tl and rec_tl["preco_medio_revenda"]:
                     registros.append(rec_tl)
                     logger.info(
                         f" -> Três Lagoas: {rec_tl['data_inicio_semana']} a {rec_tl['data_fim_semana']} | R$ {rec_tl['preco_medio_revenda']:.2f}"
+                    )
+                else:
+                    logger.warning(
+                        f" -> Aviso integridade: Município de Três Lagoas ausente na aba MUNICIPIOS de {link.split('/')[-1]} (nenhum preço sintético foi gerado)."
                     )
 
     logger.info(f"Total de semanas oficiais extraídas com sucesso: {len(registros)}")

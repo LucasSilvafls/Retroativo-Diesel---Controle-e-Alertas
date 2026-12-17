@@ -1,64 +1,114 @@
-import { NextResponse } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import * as XLSX from 'xlsx';
-import { generateExcelWithOpenpyxl } from '@/lib/exportPythonBridge';
+import { authorizeAdminApiRequest } from '@/lib/adminSecurity';
+import { ALL_INITIAL_ANP_HISTORY } from '@/lib/anpHistoryData';
 import {
-  querySupabaseAnp2026,
   buildConsolidatedRows2026,
   buildExtendedAnpWorkbook,
+  querySupabaseAnp2026,
 } from '@/lib/excelExport';
-import { INITIAL_ANP_HISTORY } from '@/lib/anpHistoryData';
+import { generateExcelWithOpenpyxl } from '@/lib/exportPythonBridge';
+import {
+  sanitizeDownloadFilename,
+  validateExportParameters,
+} from '@/lib/spreadsheetSecurity';
+import type { AnpPriceRecord } from '@/lib/types';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
 
-/**
- * Mapeia registros do frontend (AnpPriceRecord) para a estrutura esperada pelo script Python
- */
-function mapAnpHistoryToPythonWeeks(records: any[]) {
+function isTresLagoasRecord(r: Partial<AnpPriceRecord>): boolean {
+  if (r.scope === 'TRES_LAGOAS') return true;
+  const muni = String(r.municipio || '').toUpperCase();
+  const sub = String(r.subRegion || '').toUpperCase();
+  return (
+    muni.includes('TRÊS LAGOAS') ||
+    muni.includes('TRES LAGOAS') ||
+    sub.includes('TRÊS LAGOAS') ||
+    sub.includes('TRES LAGOAS') ||
+    String(r.id || '').includes('-tl-')
+  );
+}
+
+function mapAnpHistoryToPythonWeeks(records: AnpPriceRecord[], targetScope: 'MS' | 'TRES_LAGOAS') {
   if (!records || !Array.isArray(records)) return [];
   return records
-    .filter((r) => r.year === 2026)
+    .filter(
+      (r) =>
+        r &&
+        r.year === 2026 &&
+        (targetScope === 'TRES_LAGOAS' ? isTresLagoasRecord(r) : !isTresLagoasRecord(r))
+    )
+    .slice(0, 300)
     .map((r, idx) => {
-      const getNum = (id: string) => parseInt(String(id).replace(/\D/g, ''), 10) || idx + 1;
+      const getNum = (id: string) => parseInt(String(id || '').replace(/\D/g, ''), 10) || idx + 1;
+      const postosFallback = targetScope === 'TRES_LAGOAS' ? 8 : 30;
+      const postosMatch = r.subRegion ? r.subRegion.match(/\d+/) : null;
       return {
         w: getNum(r.id),
-        period: r.period,
-        y: r.year,
-        m: r.month,
-        p: Number(r.dieselS10Price),
-        min: Number(r.minPrice),
-        max: Number(r.maxPrice),
-        p0: Number(r.contractBaseP0 || 5.96),
-        postos: r.subRegion ? (parseInt((r.subRegion.match(/\d+/) || [30])[0], 10) || 30) : 30,
+        period: String(r.period || '').slice(0, 40),
+        y: Number(r.year) || 2026,
+        m: Math.max(1, Math.min(12, Number(r.month) || 1)),
+        p: Math.max(0.5, Math.min(50, Number(r.dieselS10Price) || 5.96)),
+        min: Math.max(0.5, Math.min(50, Number(r.minPrice) || 5.96)),
+        max: Math.max(0.5, Math.min(50, Number(r.maxPrice) || 5.96)),
+        p0: Math.max(0.5, Math.min(50, Number(r.contractBaseP0 || 5.96))),
+        postos: postosMatch ? parseInt(postosMatch[0], 10) || postosFallback : postosFallback,
       };
     });
 }
 
-/**
- * Handler POST para exportação com payload personalizado
- */
-export async function POST(request: Request) {
+export async function POST(request: NextRequest) {
+  const auth = authorizeAdminApiRequest(request);
+  if (!auth.authorized) {
+    return NextResponse.json(
+      { sucesso: false, erro: 'Acesso restrito. Desbloqueie a sessão administrativa com o PIN.' },
+      { status: 401 }
+    );
+  }
+
   try {
-    const body = await request.json().catch(() => ({}));
-    const baseP0 = Number(body.baseP0) || 5.96;
-    const cliente = String(body.cliente || 'CASAGRANDE');
-    const fase = String(body.fase || 'Vigente');
-    const threshold = Number(body.threshold) || 8.0;
-    const anpHistory = body.anpHistory || INITIAL_ANP_HISTORY;
+    const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+    const validated = validateExportParameters({
+      ano: body.ano ?? '2026',
+      baseP0: body.baseP0,
+      cliente: body.cliente,
+      fase: body.fase,
+      threshold: body.threshold,
+    });
 
-    const semanasPython = mapAnpHistoryToPythonWeeks(anpHistory);
+    if (!validated.ok) {
+      return NextResponse.json({ sucesso: false, erro: validated.error }, { status: 400 });
+    }
 
-    // 1. Tentar gerar com Python Openpyxl (contém os 4 gráficos nativos LineChart)
+    if (Array.isArray(body.anpHistory) && body.anpHistory.length > 300) {
+      return NextResponse.json(
+        { sucesso: false, erro: 'Quantidade de registros em anpHistory excede o limite de 300.' },
+        { status: 413 }
+      );
+    }
+
+    const anpHistory = Array.isArray(body.anpHistory)
+      ? (body.anpHistory as AnpPriceRecord[])
+      : ALL_INITIAL_ANP_HISTORY;
+
+    const semanasMs = mapAnpHistoryToPythonWeeks(anpHistory, 'MS');
+    const semanasTl = mapAnpHistoryToPythonWeeks(anpHistory, 'TRES_LAGOAS');
+
     const pythonBuffer = await generateExcelWithOpenpyxl({
-      baseP0,
-      cliente,
-      fase,
-      threshold,
-      semanas: semanasPython,
+      baseP0: validated.baseP0,
+      cliente: validated.cliente,
+      fase: validated.fase,
+      threshold: validated.threshold,
+      semanas: semanasMs,
+      semanasTl,
     });
 
     const dataIso = new Date().toISOString().slice(0, 10);
-    const filename = `Historico_Oficial_ANP_2026_Diesel_MS_Tres_Lagoas_${dataIso}.xlsx`;
+    const filename = sanitizeDownloadFilename(
+      `Historico_Oficial_ANP_${validated.ano}_Diesel_MS_Tres_Lagoas_${dataIso}.xlsx`,
+      `Historico_Oficial_ANP_${dataIso}.xlsx`
+    );
 
     if (pythonBuffer && pythonBuffer.length > 1000) {
       return new Response(new Uint8Array(pythonBuffer), {
@@ -67,15 +117,21 @@ export async function POST(request: Request) {
           'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
           'Content-Disposition': `attachment; filename="${filename}"`,
           'Cache-Control': 'no-store, max-age=0',
+          'X-Content-Type-Options': 'nosniff',
         },
       });
     }
 
-    // 2. Fallback com SheetJS caso o ambiente não possua runtime Python
-    console.warn('[API export-excel] Usando fallback SheetJS multi-abas');
     const dbRows = await querySupabaseAnp2026();
     const rows = buildConsolidatedRows2026(anpHistory, dbRows);
-    const wb = buildExtendedAnpWorkbook(rows, anpHistory, baseP0, cliente, fase, threshold);
+    const wb = buildExtendedAnpWorkbook(
+      rows,
+      anpHistory,
+      validated.baseP0,
+      validated.cliente,
+      validated.fase,
+      validated.threshold
+    );
     const sheetJsBuffer = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
 
     return new Response(new Uint8Array(sheetJsBuffer), {
@@ -84,38 +140,53 @@ export async function POST(request: Request) {
         'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
         'Content-Disposition': `attachment; filename="${filename}"`,
         'Cache-Control': 'no-store, max-age=0',
+        'X-Content-Type-Options': 'nosniff',
       },
     });
-  } catch (err: any) {
+  } catch (err: unknown) {
     console.error('Erro na rota POST /api/export-excel:', err);
     return NextResponse.json(
-      { sucesso: false, erro: err?.message || 'Falha ao processar exportação Excel' },
+      { sucesso: false, erro: 'Falha interna ao processar exportação Excel.' },
       { status: 500 }
     );
   }
 }
 
-/**
- * Handler GET para chamadas diretas via link ou curl
- */
-export async function GET(request: Request) {
+export async function GET(request: NextRequest) {
+  const auth = authorizeAdminApiRequest(request);
+  if (!auth.authorized) {
+    return NextResponse.json(
+      { sucesso: false, erro: 'Acesso restrito. Desbloqueie a sessão administrativa com o PIN.' },
+      { status: 401 }
+    );
+  }
+
   try {
     const { searchParams } = new URL(request.url);
-    const baseP0 = Number(searchParams.get('baseP0')) || 5.96;
-    const cliente = searchParams.get('cliente') || 'CASAGRANDE';
-    const fase = searchParams.get('fase') || 'Vigente';
-    const threshold = Number(searchParams.get('threshold')) || 8.0;
+    const validated = validateExportParameters({
+      ano: searchParams.get('ano') ?? '2026',
+      baseP0: searchParams.get('baseP0'),
+      cliente: searchParams.get('cliente'),
+      fase: searchParams.get('fase'),
+      threshold: searchParams.get('threshold'),
+    });
 
-    // 1. Tentar gerar com Python Openpyxl
+    if (!validated.ok) {
+      return NextResponse.json({ sucesso: false, erro: validated.error }, { status: 400 });
+    }
+
     const pythonBuffer = await generateExcelWithOpenpyxl({
-      baseP0,
-      cliente,
-      fase,
-      threshold,
+      baseP0: validated.baseP0,
+      cliente: validated.cliente,
+      fase: validated.fase,
+      threshold: validated.threshold,
     });
 
     const dataIso = new Date().toISOString().slice(0, 10);
-    const filename = `Historico_Oficial_ANP_2026_Diesel_MS_Tres_Lagoas_${dataIso}.xlsx`;
+    const filename = sanitizeDownloadFilename(
+      `Historico_Oficial_ANP_${validated.ano}_Diesel_MS_Tres_Lagoas_${dataIso}.xlsx`,
+      `Historico_Oficial_ANP_${dataIso}.xlsx`
+    );
 
     if (pythonBuffer && pythonBuffer.length > 1000) {
       return new Response(new Uint8Array(pythonBuffer), {
@@ -124,14 +195,21 @@ export async function GET(request: Request) {
           'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
           'Content-Disposition': `attachment; filename="${filename}"`,
           'Cache-Control': 'no-store, max-age=0',
+          'X-Content-Type-Options': 'nosniff',
         },
       });
     }
 
-    // 2. Fallback SheetJS
     const dbRows = await querySupabaseAnp2026();
-    const rows = buildConsolidatedRows2026(INITIAL_ANP_HISTORY, dbRows);
-    const wb = buildExtendedAnpWorkbook(rows, INITIAL_ANP_HISTORY, baseP0, cliente, fase, threshold);
+    const rows = buildConsolidatedRows2026(ALL_INITIAL_ANP_HISTORY, dbRows);
+    const wb = buildExtendedAnpWorkbook(
+      rows,
+      ALL_INITIAL_ANP_HISTORY,
+      validated.baseP0,
+      validated.cliente,
+      validated.fase,
+      validated.threshold
+    );
     const sheetJsBuffer = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
 
     return new Response(new Uint8Array(sheetJsBuffer), {
@@ -140,12 +218,13 @@ export async function GET(request: Request) {
         'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
         'Content-Disposition': `attachment; filename="${filename}"`,
         'Cache-Control': 'no-store, max-age=0',
+        'X-Content-Type-Options': 'nosniff',
       },
     });
-  } catch (err: any) {
+  } catch (err: unknown) {
     console.error('Erro na rota GET /api/export-excel:', err);
     return NextResponse.json(
-      { sucesso: false, erro: err?.message || 'Falha ao processar exportação Excel' },
+      { sucesso: false, erro: 'Falha interna ao processar exportação Excel.' },
       { status: 500 }
     );
   }

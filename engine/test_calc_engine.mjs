@@ -7,9 +7,11 @@
 
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
+import { createJiti } from 'jiti';
 
-// Importa a engine compilada/equivalente para Node.js ESM
-import { CalcEngine, roundTo } from './calc_engine.js';
+// Importa a engine canônica em TypeScript (fonte única sem duplicação .js)
+const jiti = createJiti(import.meta.url);
+const { CalcEngine } = await jiti.import('./calc_engine.ts');
 
 describe('CalcEngine (JavaScript / TypeScript)', () => {
   const servicosEldorado = [

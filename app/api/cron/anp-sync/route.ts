@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { POST as runAnpSync } from '@/app/api/sync-anp/route';
+import { verifyCronAuthorization } from '@/lib/adminSecurity';
+import { evaluateAndDispatchAnpAlerts } from '@/lib/alertsAutomation';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -7,21 +9,66 @@ export const maxDuration = 60;
 
 /**
  * Endpoint agendado via Vercel Cron (vercel.json)
- * Roda toda segunda e quinta-feira às 12:00 UTC (08:00 MS / 09:00 Brasília):
- * 1. Mantém o Supabase Free Tier ativo (evita pausa após 7 dias de inatividade).
- * 2. Sincroniza automaticamente todas as semanas novas ou faltantes da ANP (MS e Três Lagoas).
+ * Protegido em modo FAIL-CLOSED por CRON_SECRET com comparação em tempo constante.
  */
 export async function GET(req: NextRequest) {
-  const cronSecret = process.env.CRON_SECRET;
-  if (cronSecret) {
-    const authHeader = req.headers.get('authorization');
-    if (authHeader !== `Bearer ${cronSecret}`) {
-      return NextResponse.json(
-        { success: false, error: 'Unauthorized' },
-        { status: 401 }
-      );
-    }
+  const cronAuth = verifyCronAuthorization(req);
+  if (!cronAuth.configured) {
+    return NextResponse.json(
+      {
+        success: false,
+        error: 'CRON_SECRET não configurado no servidor (mínimo 16 caracteres).',
+      },
+      { status: 503 }
+    );
   }
 
-  return runAnpSync(req);
+  if (!cronAuth.authorized) {
+    return NextResponse.json(
+      { success: false, error: 'Não autorizado.' },
+      { status: 401 }
+    );
+  }
+
+  const syncResponse = await runAnpSync(req);
+  const syncData = (await syncResponse.json().catch(() => null)) as
+    | Record<string, unknown>
+    | null;
+
+  if (!syncResponse.ok || !syncData?.success) {
+    return NextResponse.json(
+      syncData || { success: false, error: 'Falha na sincronização ANP.' },
+      { status: syncResponse.status || 500 }
+    );
+  }
+
+  const anpRows = Array.isArray(syncData.allRecords)
+    ? syncData.allRecords
+    : Array.isArray(syncData.syncedRecords)
+      ? syncData.syncedRecords
+      : [];
+
+  let alertDispatch = null;
+  try {
+    alertDispatch = await evaluateAndDispatchAnpAlerts({
+      anpRows,
+      sourceLabel: 'Cron Automático ANP',
+    });
+  } catch (err: unknown) {
+    console.error('[cron/anp-sync] Erro ao avaliar alertas:', err);
+    alertDispatch = {
+      evaluatedAt: new Date().toISOString(),
+      supabaseTablesReady: false,
+      contractsEvaluated: 0,
+      triggeredCount: 0,
+      dispatchedLogs: [],
+      skippedDuplicates: [],
+      errors: ['Erro interno ao avaliar alertas automáticos'],
+    };
+  }
+
+  return NextResponse.json({
+    ...syncData,
+    alertDispatch,
+  });
 }

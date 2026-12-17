@@ -16,6 +16,8 @@ export interface Contract {
   p0Date: string;
   w: number; // decimal weight, e.g. 0.3702
   th: number; // decimal threshold, e.g. 0.08
+  triggerType?: 'BRUTO' | 'PONDERADO';
+  customMultiplier?: number;
   prancha: number;
   plat: number;
   fleetCount?: number;
@@ -71,6 +73,8 @@ export interface AuditRecord {
   from: number;
   to: number;
   net: number;
+  action?: string;
+  ip?: string;
 }
 
 export interface TariffComputation {
@@ -153,13 +157,15 @@ export function makeAnpPoint(
   };
 }
 
+// Template neutro inicial apenas para hidratação imediata antes da resposta de /api/contracts
+// (Carteira comercial completa reside exclusivamente no servidor em lib/contractsData.ts)
 export const INITIAL_CONTRACTS: Contract[] = [
   {
-    id: 'ct-eldorado',
-    code: 'CT-2023/0488-REV5',
-    shortCode: 'CT-2023/0488',
-    client: 'Eldorado Brasil Celulose',
-    phase: 'Ciclo Anual 2026 (Base P0 R$ 5,96)',
+    id: 'ct-loading-default',
+    code: 'CT-MONITORAMENTO',
+    shortCode: 'CT-ATUAL',
+    client: 'Operação Contratual',
+    phase: 'Ciclo Vigente',
     vig: '01/01/2026 até Vigente',
     vigStart: '2026-01-01',
     vigEnd: '',
@@ -168,71 +174,12 @@ export const INITIAL_CONTRACTS: Contract[] = [
     p0Date: '30/06/2025',
     w: 0.3702,
     th: 0.08,
+    triggerType: 'BRUTO',
     prancha: 8.62,
     plat: 6.1,
     fleetCount: 18,
     monthlyKmPrancha: 42000,
     monthlyKmPlat: 28000,
-  },
-  {
-    id: 'ct-eldorado-fase2',
-    code: 'CT-2023/0488-REV5 (Fase 2)',
-    shortCode: 'CT-0488 · F2',
-    client: 'Eldorado Brasil Celulose',
-    phase: 'Fase 2 - Pós-Repactuação',
-    vig: '04/07/2026 até Vigente',
-    vigStart: '2026-07-04',
-    vigEnd: '',
-    isVigenciaAtiva: true,
-    p0: 7.26,
-    p0Date: '03/07/2026',
-    w: 0.3702,
-    th: 0.08,
-    prancha: 9.37,
-    plat: 6.63,
-    fleetCount: 18,
-    monthlyKmPrancha: 42000,
-    monthlyKmPlat: 28000,
-  },
-  {
-    id: 'ct-eldorado-fase1',
-    code: 'CT-2023/0488-REV4 (Fase 1)',
-    shortCode: 'CT-0488 · F1',
-    client: 'Eldorado Brasil Celulose',
-    phase: 'Fase 1 (Até 03/07/2026)',
-    vig: '01/01/2026 até 03/07/2026',
-    vigStart: '2026-01-01',
-    vigEnd: '2026-07-03',
-    isVigenciaAtiva: false,
-    p0: 5.96,
-    p0Date: '30/06/2025',
-    w: 0.3702,
-    th: 0.08,
-    prancha: 8.62,
-    plat: 6.1,
-    fleetCount: 18,
-    monthlyKmPrancha: 42000,
-    monthlyKmPlat: 28000,
-  },
-  {
-    id: 'ct-suzano-ms',
-    code: 'CT-2024/0912-SUZ',
-    shortCode: 'CT-2024/0912',
-    client: 'Suzano S.A.',
-    phase: 'Ciclo Anual 2026',
-    vig: '01/01/2026 até Vigente',
-    vigStart: '2026-01-01',
-    vigEnd: '',
-    isVigenciaAtiva: true,
-    p0: 6.08,
-    p0Date: '31/07/2025',
-    w: 0.385,
-    th: 0.08,
-    prancha: 9.15,
-    plat: 6.45,
-    fleetCount: 24,
-    monthlyKmPrancha: 54000,
-    monthlyKmPlat: 36000,
   },
 ];
 
@@ -361,9 +308,21 @@ export function computeTariffMemory(
   p1: number
 ): TariffComputation {
   const safeP0 = Math.max(0.01, ct.p0);
+  const safeW = Math.max(0.0001, ct.w);
   const dg = (p1 - safeP0) / safeP0;
-  const dn = dg * ct.w;
-  const mult = Number((1 + dn).toFixed(4));
+  const dnPure = dg * safeW;
+
+  const hasCustomMult =
+    typeof ct.customMultiplier === 'number' &&
+    Number.isFinite(ct.customMultiplier) &&
+    ct.customMultiplier > 0.5 &&
+    ct.customMultiplier <= 3.0;
+
+  const mult = hasCustomMult
+    ? Number((ct.customMultiplier as number).toFixed(4))
+    : Number((1 + dnPure).toFixed(4));
+  const dn = hasCustomMult ? mult - 1 : dnPure;
+
   const rp = Number((ct.prancha * mult).toFixed(2));
   const rl = Number((ct.plat * mult).toFixed(2));
   const dp = Number((rp - ct.prancha).toFixed(2));
@@ -371,6 +330,17 @@ export function computeTariffMemory(
   const grossPct = dg * 100;
   const netPct = dn * 100;
   const thPct = ct.th * 100;
+
+  const triggerType = ct.triggerType === 'PONDERADO' ? 'PONDERADO' : 'BRUTO';
+  const comparedMetricPct = triggerType === 'PONDERADO' ? dnPure * 100 : grossPct;
+  const trig =
+    triggerType === 'PONDERADO'
+      ? Number((dnPure * 100).toFixed(4)) >= Number(thPct.toFixed(4))
+      : Number(grossPct.toFixed(4)) >= Number(thPct.toFixed(4));
+  const triggerPrice =
+    triggerType === 'PONDERADO'
+      ? Number((safeP0 * (1 + ct.th / safeW)).toFixed(2))
+      : Number((safeP0 * (1 + ct.th)).toFixed(2));
 
   const fleetCount = ct.fleetCount ?? 18;
   const kmPrancha = ct.monthlyKmPrancha ?? 42000;
@@ -392,14 +362,14 @@ export function computeTariffMemory(
     grossPct,
     netPct,
     thPct,
-    marginPp: grossPct - thPct,
+    marginPp: comparedMetricPct - thPct,
     mult,
     rp,
     rl,
     dp,
     dl,
-    trig: dg >= ct.th,
-    triggerPrice: Number((safeP0 * (1 + ct.th)).toFixed(2)),
+    trig,
+    triggerPrice,
     fleetCount,
     kmPrancha,
     kmPlat,
