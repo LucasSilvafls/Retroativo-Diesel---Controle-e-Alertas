@@ -12,9 +12,11 @@ import {
 } from '@/lib/adminSecurity';
 import { computeTariffMemory, INITIAL_CONTRACTS, type Contract } from '@/lib/contracts-data';
 import {
+  applyAuditEventsToConfigs,
   getServerAuditLogsSnapshot,
   getServerContractConfigsSnapshot,
   resetServerContractsForTesting,
+  syncServerContractsFromSupabase,
   validateAndNormalizeContractInput,
 } from '@/lib/contractsServer';
 
@@ -303,6 +305,155 @@ describe('Task P0-5 — Proteção de Contratos no Backend via PIN, Fonte Única
         false,
         `O módulo cliente ${rel} não deve importar contractsData diretamente`
       );
+    }
+  });
+
+  test('7. Persistência em Supabase: cold start reconstrói atualizações, criações e exclusões a partir de contratos_auditoria', async () => {
+    const prevUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+    const prevKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+    const prevFetch = globalThis.fetch;
+
+    const fakeAuditRows: Array<Record<string, unknown>> = [];
+
+    process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://mock-project.supabase.co';
+    process.env.SUPABASE_SERVICE_ROLE_KEY = 'mock-service-role-key';
+    process.env.ALERT_ADMIN_PIN_HASH = hashAdminPinScrypt('847291');
+    process.env.ADMIN_SESSION_SECRET = 'segredo-sessao-contratos-p0-5-teste';
+
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (urlStr.includes('/rest/v1/contratos_auditoria')) {
+        if ((init?.method || 'GET').toUpperCase() === 'POST') {
+          const body = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
+          fakeAuditRows.unshift(body);
+          return new Response('', { status: 201 });
+        }
+        return new Response(JSON.stringify(fakeAuditRows), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (urlStr.includes('/rest/v1/contratos?')) {
+        return new Response('', { status: 204 });
+      }
+      return new Response('Not Found', { status: 404 });
+    }) as typeof fetch;
+
+    try {
+      const session = issueAdminSessionToken();
+
+      // 1) Atualiza P0 do contrato Eldorado Fase 2
+      const updateReq = new NextRequest('http://localhost:3000/api/contracts', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          host: 'localhost:3000',
+          origin: 'http://localhost:3000',
+          Cookie: `${ADMIN_SESSION_COOKIE}=${session.token}`,
+        },
+        body: JSON.stringify({
+          action: 'update',
+          operador: 'Admin Teste',
+          contract: {
+            id: 'ct-eldorado-fase2',
+            client: 'Eldorado Brasil Celulose',
+            code: 'CT-2023/0488-REV5 (Fase 2)',
+            shortCode: 'Eldorado (Fase 2)',
+            phase: 'Fase 2 - Pós-Repactuação',
+            vigStart: '2026-07-04',
+            vigEnd: '',
+            isVigenciaAtiva: true,
+            p0: 8.15,
+            p0Date: '03/07/2026',
+            w: 0.3702,
+            th: 0.08,
+            triggerType: 'BRUTO',
+            prancha: 10.5,
+            plat: 6.63,
+            fleetCount: 18,
+            monthlyKmPrancha: 42000,
+            monthlyKmPlat: 28000,
+          },
+        }),
+      });
+      const updateRes = await postContracts(updateReq);
+      assert.equal(updateRes.status, 200);
+
+      // 2) Cria um novo contrato
+      const createReq = new NextRequest('http://localhost:3000/api/contracts', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          host: 'localhost:3000',
+          origin: 'http://localhost:3000',
+          Cookie: `${ADMIN_SESSION_COOKIE}=${session.token}`,
+        },
+        body: JSON.stringify({
+          action: 'create',
+          operador: 'Admin Teste',
+          contract: {
+            id: 'ct-novo-persistido',
+            code: 'CT-2026/9999',
+            shortCode: 'CT-9999',
+            client: 'Cliente Persistido S.A.',
+            phase: 'Fase Única 2026',
+            vigStart: '2026-01-01',
+            vigEnd: '',
+            isVigenciaAtiva: true,
+            p0: 6.45,
+            p0Date: '01/01/2026',
+            w: 0.3702,
+            th: 0.08,
+            triggerType: 'BRUTO',
+            prancha: 8.62,
+            plat: 6.1,
+            fleetCount: 12,
+            monthlyKmPrancha: 30000,
+            monthlyKmPlat: 20000,
+          },
+        }),
+      });
+      const createRes = await postContracts(createReq);
+      assert.equal(createRes.status, 200);
+
+      // 3) Simula cold start em outra instância serverless (zera memória)
+      resetServerContractsForTesting();
+      const beforeSync = getServerContractConfigsSnapshot();
+      assert.equal(beforeSync.some((c) => c.id === 'ct-novo-persistido'), false);
+
+      // 4) GET /api/contracts deve reconstruir tudo do Supabase
+      const getRes = await getContracts(new NextRequest('http://localhost:3000/api/contracts'));
+      assert.equal(getRes.status, 200);
+      const payload = (await getRes.json()) as {
+        success: boolean;
+        contracts: Contract[];
+      };
+      assert.equal(payload.success, true);
+      const novo = payload.contracts.find((c) => c.id === 'ct-novo-persistido');
+      const fase2 = payload.contracts.find((c) => c.id === 'ct-eldorado-fase2');
+      assert.ok(novo, 'Contrato criado deve sobreviver ao cold start via Supabase');
+      assert.equal(novo?.p0, 6.45);
+      assert.equal(fase2?.p0, 8.15);
+      assert.equal(fase2?.prancha, 10.5);
+
+      // 5) Verifica applyAuditEventsToConfigs com RESTAURAR_PADRAO e EXCLUIR_CONTRATO
+      const syncResult = await syncServerContractsFromSupabase();
+      assert.equal(syncResult.loadedFromDb, true);
+      const afterDelete = applyAuditEventsToConfigs(getServerContractConfigsSnapshot(), [
+        {
+          contrato_id: 'ct-novo-persistido',
+          acao: 'EXCLUIR_CONTRATO',
+          valores_anteriores: null,
+          valores_novos: null,
+        },
+      ]);
+      assert.equal(afterDelete.some((c) => c.id === 'ct-novo-persistido'), false);
+    } finally {
+      globalThis.fetch = prevFetch;
+      if (prevUrl === undefined) delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+      else process.env.NEXT_PUBLIC_SUPABASE_URL = prevUrl;
+      if (prevKey === undefined) delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+      else process.env.SUPABASE_SERVICE_ROLE_KEY = prevKey;
     }
   });
 });

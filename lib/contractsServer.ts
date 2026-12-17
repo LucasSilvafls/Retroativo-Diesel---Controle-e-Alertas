@@ -51,6 +51,147 @@ export function getServerAuditLogsSnapshot(): ContractAuditLogEntry[] {
   return structuredClone(serverAuditLogs);
 }
 
+function isContractConfigRecord(value: unknown): value is ContractConfig {
+  if (!value || typeof value !== 'object') return false;
+  const obj = value as Record<string, unknown>;
+  return (
+    typeof obj.id === 'string' &&
+    obj.id.length > 0 &&
+    typeof obj.contractNumber === 'string' &&
+    typeof obj.baseP0 === 'number' &&
+    Number.isFinite(obj.baseP0)
+  );
+}
+
+/**
+ * Reconstrói o portfólio canônico de contratos a partir da trilha imutável
+ * de auditoria (`contratos_auditoria`), garantindo consistência entre instâncias serverless.
+ */
+export function applyAuditEventsToConfigs(
+  baseConfigs: ContractConfig[],
+  events: Array<
+    Pick<ContractAuditLogEntry, 'contrato_id' | 'acao' | 'valores_anteriores' | 'valores_novos'>
+  >
+): ContractConfig[] {
+  let configs = structuredClone(baseConfigs);
+
+  for (const ev of events) {
+    if (ev.acao === 'RESTAURAR_PADRAO') {
+      configs = structuredClone(ENTERPRISE_CONTRACTS);
+      continue;
+    }
+
+    if (ev.acao === 'EXCLUIR_CONTRATO') {
+      const next = configs.filter((c) => c.id !== ev.contrato_id);
+      if (next.length > 0) {
+        configs = next;
+      }
+      continue;
+    }
+
+    if (ev.acao === 'NOVA_FASE' || ev.acao === 'CRIAR_CONTRATO') {
+      const beforeObj =
+        ev.valores_anteriores && typeof ev.valores_anteriores === 'object'
+          ? (ev.valores_anteriores as Record<string, unknown>)
+          : null;
+      const closedSourceId =
+        ev.acao === 'NOVA_FASE' && typeof beforeObj?.closedSourceId === 'string'
+          ? beforeObj.closedSourceId
+          : null;
+      const closedEndDate =
+        typeof beforeObj?.closedEndDate === 'string' ? beforeObj.closedEndDate : undefined;
+
+      if (closedSourceId) {
+        configs = configs.map((cfg) => {
+          if (cfg.id !== closedSourceId) return cfg;
+          return {
+            ...cfg,
+            endDate: closedEndDate ?? cfg.endDate ?? '',
+            isVigenciaAtiva: false,
+            status: 'Encerrado / Fase Concluída' as const,
+          };
+        });
+      }
+
+      if (isContractConfigRecord(ev.valores_novos)) {
+        const createdCfg = structuredClone(ev.valores_novos);
+        const existingIdx = configs.findIndex((c) => c.id === createdCfg.id);
+        if (existingIdx >= 0) {
+          configs[existingIdx] = createdCfg;
+        } else {
+          configs = [createdCfg, ...configs];
+        }
+      }
+      continue;
+    }
+
+    if (ev.acao === 'ATUALIZAR_PARAMETROS') {
+      if (isContractConfigRecord(ev.valores_novos)) {
+        const updatedCfg = structuredClone(ev.valores_novos);
+        const targetId = updatedCfg.id || ev.contrato_id;
+        const idx = configs.findIndex((c) => c.id === targetId);
+        if (idx >= 0) {
+          configs[idx] = updatedCfg;
+        } else {
+          configs = [updatedCfg, ...configs];
+        }
+      }
+    }
+  }
+
+  return configs.length > 0 ? configs : structuredClone(ENTERPRISE_CONTRACTS);
+}
+
+/**
+ * Sincroniza `serverContractConfigs` a partir do Supabase (`contratos_auditoria`)
+ * para evitar perda de estado entre instâncias serverless / cold starts.
+ */
+export async function syncServerContractsFromSupabase(): Promise<{ loadedFromDb: boolean }> {
+  const sb = getSupabaseServerConfig();
+  if (!sb.configured) {
+    return { loadedFromDb: false };
+  }
+
+  try {
+    const resp = await fetch(
+      `${sb.url}/rest/v1/contratos_auditoria?select=id,contrato_id,acao,valores_anteriores,valores_novos,criado_em&order=criado_em.desc&limit=500`,
+      {
+        method: 'GET',
+        headers: {
+          apikey: sb.key,
+          Authorization: `Bearer ${sb.key}`,
+        },
+        cache: 'no-store',
+      }
+    );
+
+    if (!resp.ok) {
+      const txt = await resp.text().catch(() => '');
+      if (!isSupabaseTableMissing(resp.status, txt)) {
+        console.error('[contractsServer] Falha ao carregar contratos_auditoria:', resp.status);
+      }
+      return { loadedFromDb: false };
+    }
+
+    const rows = (await resp.json().catch(() => [])) as ContractAuditLogEntry[];
+    if (!Array.isArray(rows)) {
+      return { loadedFromDb: false };
+    }
+
+    const chronological = rows.slice().reverse();
+    serverContractConfigs = applyAuditEventsToConfigs(ENTERPRISE_CONTRACTS, chronological);
+    return { loadedFromDb: true };
+  } catch (err) {
+    console.error('[contractsServer] Erro de rede ao sincronizar contratos do Supabase:', err);
+    return { loadedFromDb: false };
+  }
+}
+
+export async function loadServerContractConfigsSnapshot(): Promise<ContractConfig[]> {
+  await syncServerContractsFromSupabase();
+  return getServerContractConfigsSnapshot();
+}
+
 export interface ContractValidationResult {
   ok: boolean;
   error?: string;
@@ -418,12 +559,19 @@ export function getUiContractsForResponse(maskConfidential = false): Contract[] 
   });
 }
 
+export async function getUiContractsForResponseAsync(maskConfidential = false): Promise<Contract[]> {
+  await syncServerContractsFromSupabase();
+  return getUiContractsForResponse(maskConfidential);
+}
+
 export async function applyServerContractUpdate(params: {
   contract: Contract;
   operador: string;
   ip: string;
   userAgent: string;
 }): Promise<{ updated: Contract; audit: ContractAuditLogEntry }> {
+  await syncServerContractsFromSupabase();
+
   const idx = serverContractConfigs.findIndex((c) => c.id === params.contract.id);
   const existing = idx >= 0 ? serverContractConfigs[idx] : undefined;
   const beforeSnap = existing ? (structuredClone(existing) as unknown as Record<string, unknown>) : null;
@@ -460,7 +608,10 @@ export async function applyServerContractCreation(params: {
   ip: string;
   userAgent: string;
 }): Promise<{ contracts: Contract[]; created: Contract; audit: ContractAuditLogEntry }> {
+  await syncServerContractsFromSupabase();
+
   const newConfig = uiContractToContractConfig(params.contract);
+  let closedEndDate: string | undefined;
 
   if (params.closeSourceId) {
     serverContractConfigs = serverContractConfigs.map((cfg) => {
@@ -473,6 +624,7 @@ export async function applyServerContractCreation(params: {
         const [y, m, d] = iso.split('-');
         endDateStr = `${d}/${m}/${y}`;
       }
+      closedEndDate = endDateStr;
       return {
         ...cfg,
         endDate: endDateStr,
@@ -491,7 +643,9 @@ export async function applyServerContractCreation(params: {
     operador: params.operador,
     ip: params.ip,
     userAgent: params.userAgent,
-    before: params.closeSourceId ? { closedSourceId: params.closeSourceId } : null,
+    before: params.closeSourceId
+      ? { closedSourceId: params.closeSourceId, ...(closedEndDate ? { closedEndDate } : {}) }
+      : null,
     after: structuredClone(newConfig) as unknown as Record<string, unknown>,
   });
 
@@ -508,6 +662,8 @@ export async function applyServerContractDeletion(params: {
   ip: string;
   userAgent: string;
 }): Promise<{ ok: boolean; error?: string; contracts?: Contract[]; audit?: ContractAuditLogEntry }> {
+  await syncServerContractsFromSupabase();
+
   if (serverContractConfigs.length <= 1) {
     return { ok: false, error: 'É obrigatório manter ao menos 1 contrato ativo no portfólio.' };
   }

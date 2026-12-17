@@ -20,6 +20,7 @@ import {
   applyServerContractUpdate,
   fetchAuditRecordsForWorkspace,
   getUiContractsForResponse,
+  getUiContractsForResponseAsync,
   mapAuditEntryToUiRecord,
   validateAndNormalizeContractInput,
 } from '@/lib/contractsServer';
@@ -32,7 +33,7 @@ export async function GET(req: NextRequest) {
   const maskUnauthenticated =
     !auth.authorized && process.env.CONTRACTS_REQUIRE_PIN_FOR_READ === 'true';
 
-  const contracts = getUiContractsForResponse(maskUnauthenticated);
+  const contracts = await getUiContractsForResponseAsync(maskUnauthenticated);
   const auditRecords = await fetchAuditRecordsForWorkspace(auth.authorized);
 
   return NextResponse.json(
@@ -135,7 +136,7 @@ export async function POST(req: NextRequest) {
     }
 
     const issued = issueAdminSessionToken();
-    const contracts = getUiContractsForResponse(false);
+    const contracts = await getUiContractsForResponseAsync(false);
     const auditRecords = await fetchAuditRecordsForWorkspace(true);
     const res = NextResponse.json({
       success: true,

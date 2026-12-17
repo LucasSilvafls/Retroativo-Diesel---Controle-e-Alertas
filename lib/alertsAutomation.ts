@@ -12,7 +12,7 @@ import {
   formatIsoDateBr,
   formatSignedPct,
 } from './contracts-data';
-import { getServerContractConfigsSnapshot } from './contractsServer';
+import { loadServerContractConfigsSnapshot } from './contractsServer';
 import type { AnpScope, ContractConfig } from './types';
 import { contractConfigToUiContract } from './ui-adapters';
 
@@ -491,7 +491,7 @@ export async function evaluateAndDispatchAnpAlerts(options?: {
     ? []
     : await fetchActiveMsContractsFromSupabase();
   const contracts = selectMonitorableContracts(
-    options?.overrideContracts ?? getServerContractConfigsSnapshot(),
+    options?.overrideContracts ?? (await loadServerContractConfigsSnapshot()),
     dbContracts
   );
 
