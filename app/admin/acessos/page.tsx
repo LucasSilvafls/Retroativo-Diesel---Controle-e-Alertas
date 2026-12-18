@@ -9,15 +9,18 @@ import {
   ClipboardList,
   KeyRound,
   Loader2,
+  Moon,
   Plus,
   RefreshCw,
   ShieldCheck,
+  Sun,
   UserCheck,
   UserX,
   Users,
 } from 'lucide-react';
 import { BrandLogo } from '@/components/BrandLogo';
 import type { UserRole } from '@/lib/sessionCrypto';
+import { STORAGE_KEYS, getStoredItem, setStoredItem } from '@/lib/storage';
 
 interface ManagedUser {
   id: string;
@@ -76,6 +79,30 @@ export default function AdminAcessosPage() {
   // Audit filters
   const [filterEmail, setFilterEmail] = useState('');
   const [filterAction, setFilterAction] = useState('');
+  const [isDark, setIsDark] = useState(false);
+
+  useEffect(() => {
+    const rafId = window.requestAnimationFrame(() => {
+      const stored = getStoredItem<'dark' | 'light' | null>(STORAGE_KEYS.THEME, null);
+      const nextDark =
+        stored === 'dark' ||
+        (stored !== 'light' &&
+          typeof window.matchMedia === 'function' &&
+          window.matchMedia('(prefers-color-scheme: dark)').matches);
+      setIsDark(nextDark);
+      document.documentElement.classList.toggle('dark', nextDark);
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, []);
+
+  const toggleTheme = () => {
+    setIsDark((prev) => {
+      const next = !prev;
+      document.documentElement.classList.toggle('dark', next);
+      setStoredItem(STORAGE_KEYS.THEME, next ? 'dark' : 'light');
+      return next;
+    });
+  };
 
   const fetchAdminData = useCallback(async (signal?: AbortSignal) => {
     try {
@@ -205,6 +232,15 @@ export default function AdminAcessosPage() {
           </div>
 
           <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={toggleTheme}
+              aria-label={isDark ? 'Alternar para modo claro' : 'Alternar para modo escuro'}
+              title={isDark ? 'Modo claro' : 'Modo escuro'}
+              className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-[#d0d7d3] dark:border-[#2a332f] bg-white dark:bg-[#141a17] text-[#56615b] dark:text-[#a8b5ae] hover:bg-[#f5f8f6] dark:hover:bg-[#1c2420] cursor-pointer"
+            >
+              {isDark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+            </button>
             <button
               type="button"
               onClick={() => void loadData()}

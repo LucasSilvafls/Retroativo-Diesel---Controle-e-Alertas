@@ -12,10 +12,13 @@ import {
   Loader2,
   Lock,
   Mail,
+  Moon,
   RefreshCw,
   ShieldCheck,
+  Sun,
 } from 'lucide-react';
 import { BrandLogo } from '@/components/BrandLogo';
+import { STORAGE_KEYS, getStoredItem, setStoredItem } from '@/lib/storage';
 
 function sanitizeNextPath(raw: string | null): string {
   if (!raw) return '/';
@@ -44,8 +47,51 @@ function LoginFormContent() {
   const [resending, setResending] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
+  const [isDark, setIsDark] = useState(false);
 
   const otpInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    const resolveDark = () => {
+      const stored = getStoredItem<'dark' | 'light' | null>(STORAGE_KEYS.THEME, null);
+      if (stored === 'dark') return true;
+      if (stored === 'light') return false;
+      return (
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(prefers-color-scheme: dark)').matches
+      );
+    };
+
+    const syncTheme = () => {
+      const nextDark = resolveDark();
+      setIsDark(nextDark);
+      document.documentElement.classList.toggle('dark', nextDark);
+    };
+
+    const rafId = window.requestAnimationFrame(syncTheme);
+    const mq =
+      typeof window.matchMedia === 'function'
+        ? window.matchMedia('(prefers-color-scheme: dark)')
+        : null;
+    const handleSystemChange = () => {
+      const stored = getStoredItem<'dark' | 'light' | null>(STORAGE_KEYS.THEME, null);
+      if (!stored) syncTheme();
+    };
+    mq?.addEventListener?.('change', handleSystemChange);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      mq?.removeEventListener?.('change', handleSystemChange);
+    };
+  }, []);
+
+  const toggleTheme = () => {
+    setIsDark((prev) => {
+      const next = !prev;
+      document.documentElement.classList.toggle('dark', next);
+      setStoredItem(STORAGE_KEYS.THEME, next ? 'dark' : 'light');
+      return next;
+    });
+  };
 
   useEffect(() => {
     if (step !== 'otp') return;
@@ -192,7 +238,17 @@ function LoginFormContent() {
   };
 
   return (
-    <div className="min-h-screen bg-[#f4f6f5] dark:bg-[#0b0e0d] text-[#111614] dark:text-[#f1f5f3] flex flex-col items-center justify-center px-4 py-10">
+    <div className="relative min-h-screen bg-[#f4f6f5] dark:bg-[#0b0e0d] text-[#111614] dark:text-[#f1f5f3] flex flex-col items-center justify-center px-4 py-10 transition-colors duration-200">
+      <button
+        type="button"
+        onClick={toggleTheme}
+        aria-label={isDark ? 'Alternar para modo claro' : 'Alternar para modo escuro'}
+        title={isDark ? 'Modo claro' : 'Modo escuro'}
+        className="fixed top-4 right-4 inline-flex items-center justify-center w-9 h-9 rounded-lg border border-[#d0d7d3] dark:border-[#2a332f] bg-white dark:bg-[#141a17] hover:bg-[#f5f8f6] dark:hover:bg-[#1c2420] text-[#56615b] dark:text-[#a8b5ae] hover:text-[#111614] dark:hover:text-[#f1f5f3] transition-colors cursor-pointer"
+      >
+        {isDark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+      </button>
+
       <div className="w-full max-w-[440px]">
         <div className="flex flex-col items-center text-center mb-6">
           <BrandLogo className="h-[28px] w-auto mb-3" />
