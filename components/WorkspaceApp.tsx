@@ -1,6 +1,8 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import {
   Bell,
@@ -8,17 +10,19 @@ import {
   ChevronDown,
   FileSpreadsheet,
   LayoutDashboard,
+  Loader2,
+  Lock,
+  LogOut,
   Menu,
   Moon,
   RefreshCw,
+  ShieldCheck,
   SlidersHorizontal,
   Sun,
   TrendingUp,
   X,
 } from 'lucide-react';
 import {
-  INITIAL_AUDIT_RECORDS,
-  INITIAL_CONTRACTS,
   WorkspaceView,
   computeTariffMemory,
   formatBrl,
@@ -30,6 +34,7 @@ import {
   type AuditRecord,
   type Contract,
 } from '@/lib/contracts-data';
+import type { UserRole } from '@/lib/sessionCrypto';
 import { ALL_INITIAL_ANP_HISTORY } from '@/lib/anpHistoryData';
 import { mapSupabaseRowToAnpRecord, type SupabaseAnpRow } from '@/lib/anpServerUtils';
 import { mergeAndSortAnpRecords } from '@/lib/anpUtils';
@@ -55,6 +60,15 @@ import { ContractsView } from './ContractsView';
 import { MemoriaView } from './MemoriaView';
 import { AnpHistoryView } from './AnpHistoryView';
 import { PrintDossier } from './PrintDossier';
+import { RestrictedBanner } from './RestrictedBanner';
+
+interface SessionUserInfo {
+  id: string;
+  email: string;
+  nome: string;
+  role: UserRole;
+  canExport: boolean;
+}
 
 const NAV_ITEMS: {
   id: WorkspaceView;
@@ -68,19 +82,23 @@ const NAV_ITEMS: {
 ];
 
 export function WorkspaceApp() {
+  const router = useRouter();
   const prefersReduced = useReducedMotion();
 
-  const [contracts, setContracts] = useState<Contract[]>(INITIAL_CONTRACTS);
-  const [selectedId, setSelectedId] = useState<string>(INITIAL_CONTRACTS[0].id);
+  const [contracts, setContracts] = useState<Contract[]>([]);
+  const [selectedId, setSelectedId] = useState<string>('');
   const [scope, setScope] = useState<AnpScopeKey>('TL');
   const [view, setView] = useState<WorkspaceView>('memoria');
   const [anpRecords, setAnpRecords] = useState<AnpPriceRecord[]>(ALL_INITIAL_ANP_HISTORY);
-  const [auditRecords, setAuditRecords] = useState<AuditRecord[]>(INITIAL_AUDIT_RECORDS);
+  const [auditRecords, setAuditRecords] = useState<AuditRecord[]>([]);
 
+  const [loadingAuth, setLoadingAuth] = useState(true);
+  const [currentUser, setCurrentUser] = useState<SessionUserInfo | null>(null);
   const [isAdminUnlocked, setIsAdminUnlocked] = useState(false);
   const [pinConfigured, setPinConfigured] = useState(false);
-  const [contractsMasked, setContractsMasked] = useState(false);
+  const [contractsMasked, setContractsMasked] = useState(true);
   const [operatorName, setOperatorName] = useState('Gestão Contratual');
+  const initialViewSetRef = useRef(false);
 
   const [isDark, setIsDark] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -108,13 +126,39 @@ export function WorkspaceApp() {
         credentials: 'same-origin',
         signal,
       });
+      if (res.status === 401) {
+        router.replace('/login');
+        return;
+      }
       if (!res.ok) return;
       const payload = await res.json();
       if (!payload?.success || signal?.aborted) return;
 
-      setIsAdminUnlocked(Boolean(payload.authenticated));
-      setPinConfigured(Boolean(payload.pinConfigured));
-      setContractsMasked(Boolean(payload.masked));
+      const role = (payload.role || payload.user?.role || 'AUDITOR') as UserRole;
+      const canEdit = Boolean(payload.canEdit ?? role !== 'AUDITOR');
+      const canExport = role === 'AUDITOR' ? false : Boolean(payload.canExport);
+
+      if (payload.user) {
+        setCurrentUser({
+          id: payload.user.id,
+          email: payload.user.email,
+          nome: payload.user.nome,
+          role,
+          canExport,
+        });
+        setOperatorName(payload.user.nome || payload.user.email);
+      }
+
+      if (!initialViewSetRef.current) {
+        initialViewSetRef.current = true;
+        if (role === 'AUDITOR') {
+          setView('anp');
+        }
+      }
+
+      setIsAdminUnlocked(canEdit);
+      setPinConfigured(false);
+      setContractsMasked(Boolean(payload.masked || role === 'AUDITOR'));
 
       if (Array.isArray(payload.contracts) && payload.contracts.length > 0) {
         const fetchedContracts = payload.contracts as Contract[];
@@ -138,13 +182,17 @@ export function WorkspaceApp() {
         });
       }
 
-      if (Array.isArray(payload.auditRecords) && payload.auditRecords.length > 0) {
+      if (Array.isArray(payload.auditRecords)) {
         setAuditRecords(payload.auditRecords as AuditRecord[]);
       }
     } catch {
       // Mantém estado atual caso offline
+    } finally {
+      if (!signal?.aborted) {
+        setLoadingAuth(false);
+      }
     }
-  }, []);
+  }, [router]);
 
   // Hydrate theme, server contracts (/api/contracts), ANP localStorage + live Supabase /api/anp-history
   useEffect(() => {
@@ -243,9 +291,34 @@ export function WorkspaceApp() {
     [anpRecords]
   );
 
+  const isAuditor = currentUser?.role === 'AUDITOR' || contractsMasked;
+  const canExportExcel = Boolean(currentUser && currentUser.role !== 'AUDITOR' && currentUser.canExport);
+
+  const fallbackRestrictedContract: Contract = useMemo(
+    () => ({
+      id: 'loading-restricted',
+      code: 'CT-BLOQUEADO-01',
+      shortCode: 'SIGIL-01',
+      client: 'Carregando sessão...',
+      phase: 'Acesso Restrito',
+      vig: 'Acesso Restrito',
+      p0: 0,
+      p0Date: 'Bloqueado',
+      w: 0,
+      th: 0,
+      prancha: 0,
+      plat: 0,
+      isRestricted: true,
+    }),
+    []
+  );
+
   const activeContract = useMemo(
-    () => contracts.find((c) => c.id === selectedId) ?? contracts[0],
-    [contracts, selectedId]
+    () =>
+      contracts.find((c) => c.id === selectedId) ??
+      contracts[0] ??
+      fallbackRestrictedContract,
+    [contracts, selectedId, fallbackRestrictedContract]
   );
 
   const activeAnp = useMemo(
@@ -277,54 +350,24 @@ export function WorkspaceApp() {
   };
 
   const handleUnlockContractsPin = useCallback(
-    async (pin: string): Promise<{ ok: boolean; error?: string }> => {
-      try {
-        const res = await fetch('/api/contracts', {
-          method: 'POST',
-          credentials: 'same-origin',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ action: 'verify-pin', pin: pin.trim() }),
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok || !data?.success) {
-          return {
-            ok: false,
-            error: data?.error || 'PIN administrativo incorreto.',
-          };
-        }
-        setIsAdminUnlocked(true);
-        setPinConfigured(true);
-        setContractsMasked(false);
-        if (Array.isArray(data.contracts) && data.contracts.length > 0) {
-          setContracts(data.contracts as Contract[]);
-        }
-        if (Array.isArray(data.auditRecords) && data.auditRecords.length > 0) {
-          setAuditRecords(data.auditRecords as AuditRecord[]);
-        }
-        notify('Edição de contratos desbloqueada por PIN administrativo.');
-        return { ok: true };
-      } catch {
-        return { ok: false, error: 'Erro de conexão ao validar PIN no servidor.' };
-      }
+    async (): Promise<{ ok: boolean; error?: string }> => {
+      return { ok: false, error: 'Autenticação gerenciada exclusivamente por login 2FA.' };
     },
-    [notify]
+    []
   );
 
   const handleLockAdminSession = useCallback(async () => {
     try {
-      await fetch('/api/contracts', {
+      await fetch('/api/auth/logout', {
         method: 'POST',
         credentials: 'same-origin',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'logout' }),
       });
     } catch {
       // Ignora erro local de rede
     }
-    setIsAdminUnlocked(false);
-    await refreshContractsFromServer();
-    notify('Sessão administrativa bloqueada.');
-  }, [notify, refreshContractsFromServer]);
+    router.replace('/login');
+    router.refresh();
+  }, [router]);
 
   const handleAlertsAuthChange = useCallback(
     (authenticated: boolean) => {
@@ -500,9 +543,11 @@ export function WorkspaceApp() {
       if (data.auditRecord) {
         setAuditRecords((prev) => [data.auditRecord as AuditRecord, ...prev]);
       }
-      const firstId = nextList[0]?.id || INITIAL_CONTRACTS[0].id;
-      setSelectedId(firstId);
-      setStoredItem(STORAGE_KEYS.ACTIVE_CONTRACT_ID, firstId);
+      const firstId = nextList[0]?.id || '';
+      if (firstId) {
+        setSelectedId(firstId);
+        setStoredItem(STORAGE_KEYS.ACTIVE_CONTRACT_ID, firstId);
+      }
       notify('Carteira de contratos restaurada e auditada no servidor.');
       return true;
     } catch {
@@ -519,6 +564,10 @@ export function WorkspaceApp() {
   };
 
   const handleExportXlsx = () => {
+    if (!canExportExcel || isAuditor) {
+      notify('Exportação de planilhas bloqueada para o seu perfil de acesso.');
+      return;
+    }
     try {
       const filename = exportContractWorkbook(
         activeContract,
@@ -597,6 +646,17 @@ export function WorkspaceApp() {
     setSidebarOpen(false);
   };
 
+  if (loadingAuth) {
+    return (
+      <div className="min-h-screen bg-[#f4f6f5] dark:bg-[#0b0e0d] text-[#111614] dark:text-[#f1f5f3] flex flex-col items-center justify-center gap-3">
+        <Loader2 className="w-6 h-6 animate-spin text-[#167a45] dark:text-[#22a861]" />
+        <p className="text-[13px] text-[#56615b] dark:text-[#93a098]">
+          Verificando sessão autenticada e permissões...
+        </p>
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-screen bg-[#f4f6f5] dark:bg-[#0b0e0d] text-[#111614] dark:text-[#f1f5f3] transition-colors duration-200">
       {/* Main Interactive Workspace (hidden during native A4 printing) */}
@@ -636,65 +696,79 @@ export function WorkspaceApp() {
 
           {/* Contract Picker */}
           <div className="mx-1 mb-5 p-3 rounded-xl bg-white/75 dark:bg-[#131917] border border-[#e3e8e5] dark:border-[#1f2623]">
-            <div className="flex items-center justify-between gap-2 mb-1.5">
-              <label
-                htmlFor="sideContract"
-                className="block text-[11.5px] font-medium text-[#56615b] dark:text-[#89968f]"
-              >
-                Contrato ativo
-              </label>
-              <span
-                className={`inline-flex items-center gap-1 text-[11px] font-medium whitespace-nowrap ${
-                  isContractVigenciaAtiva(activeContract)
-                    ? 'text-[#167a45] dark:text-[#22a861]'
-                    : 'text-[#848f89] dark:text-[#78857e]'
-                }`}
-              >
-                <span
-                  aria-hidden="true"
-                  className={`w-1.5 h-1.5 rounded-full ${
-                    isContractVigenciaAtiva(activeContract)
-                      ? 'bg-[#167a45] dark:bg-[#22a861]'
-                      : 'bg-[#9aa59f] dark:bg-[#5e6b64]'
-                  }`}
-                />
-                <span>
-                  {isContractVigenciaAtiva(activeContract)
-                    ? 'Em vigência'
-                    : 'Encerrado'}
-                </span>
-              </span>
-            </div>
-            <div className="relative">
-              <select
-                id="sideContract"
-                value={activeContract.id}
-                onChange={(e) => handleSelectContract(e.target.value)}
-                className="w-full h-8.5 pl-2.5 pr-8 rounded-lg border border-[#cbd3ce] dark:border-[#2a332f] bg-white dark:bg-[#0f1412] text-[13px] font-medium text-[#111614] dark:text-[#f1f5f3] appearance-none cursor-pointer focus:outline-2 focus:outline-[#167a45]"
-              >
-                {contracts.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.client.split(' ')[0]} · {c.phase}
-                    {isContractVigenciaAtiva(c) ? '' : ' (Encerrado)'}
-                  </option>
-                ))}
-              </select>
-              <ChevronDown className="w-3.5 h-3.5 text-[#56615b] dark:text-[#89968f] pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2" />
-            </div>
+            {isAuditor ? (
+              <div className="space-y-1.5">
+                <div className="flex items-center gap-1.5 text-[11.5px] font-semibold text-[#b45309] dark:text-[#f59e0b]">
+                  <Lock className="w-3.5 h-3.5" />
+                  <span>Contratos Travados</span>
+                </div>
+                <p className="text-[11px] leading-relaxed text-[#56615b] dark:text-[#89968f]">
+                  Tarifas, P0, gatilhos e valores contratuais estão mascarados para o perfil Auditor.
+                </p>
+              </div>
+            ) : (
+              <>
+                <div className="flex items-center justify-between gap-2 mb-1.5">
+                  <label
+                    htmlFor="sideContract"
+                    className="block text-[11.5px] font-medium text-[#56615b] dark:text-[#89968f]"
+                  >
+                    Contrato ativo
+                  </label>
+                  <span
+                    className={`inline-flex items-center gap-1 text-[11px] font-medium whitespace-nowrap ${
+                      isContractVigenciaAtiva(activeContract)
+                        ? 'text-[#167a45] dark:text-[#22a861]'
+                        : 'text-[#848f89] dark:text-[#78857e]'
+                    }`}
+                  >
+                    <span
+                      aria-hidden="true"
+                      className={`w-1.5 h-1.5 rounded-full ${
+                        isContractVigenciaAtiva(activeContract)
+                          ? 'bg-[#167a45] dark:bg-[#22a861]'
+                          : 'bg-[#9aa59f] dark:bg-[#5e6b64]'
+                      }`}
+                    />
+                    <span>
+                      {isContractVigenciaAtiva(activeContract)
+                        ? 'Em vigência'
+                        : 'Encerrado'}
+                    </span>
+                  </span>
+                </div>
+                <div className="relative">
+                  <select
+                    id="sideContract"
+                    value={activeContract.id}
+                    onChange={(e) => handleSelectContract(e.target.value)}
+                    className="w-full h-8.5 pl-2.5 pr-8 rounded-lg border border-[#cbd3ce] dark:border-[#2a332f] bg-white dark:bg-[#0f1412] text-[13px] font-medium text-[#111614] dark:text-[#f1f5f3] appearance-none cursor-pointer focus:outline-2 focus:outline-[#167a45]"
+                  >
+                    {contracts.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.client.split(' ')[0]} · {c.phase}
+                        {isContractVigenciaAtiva(c) ? '' : ' (Encerrado)'}
+                      </option>
+                    ))}
+                  </select>
+                  <ChevronDown className="w-3.5 h-3.5 text-[#56615b] dark:text-[#89968f] pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2" />
+                </div>
 
-            <div className="mt-2.5 flex items-center justify-between gap-2 text-[11.5px] text-[#56615b] dark:text-[#89968f] tabular-nums-strict">
-              <span className="font-mono truncate">{activeContract.shortCode}</span>
-              <span className="font-mono whitespace-nowrap">
-                P0:{' '}
-                <AnimatedNumber
-                  value={activeContract.p0}
-                  formatter={formatBrl}
-                />
-              </span>
-            </div>
-            <div className="mt-1 text-[11px] text-[#68736d] dark:text-[#7d8a83] truncate tabular-nums-strict">
-              {formatContractVigency(activeContract)}
-            </div>
+                <div className="mt-2.5 flex items-center justify-between gap-2 text-[11.5px] text-[#56615b] dark:text-[#89968f] tabular-nums-strict">
+                  <span className="font-mono truncate">{activeContract.shortCode}</span>
+                  <span className="font-mono whitespace-nowrap">
+                    P0:{' '}
+                    <AnimatedNumber
+                      value={activeContract.p0}
+                      formatter={formatBrl}
+                    />
+                  </span>
+                </div>
+                <div className="mt-1 text-[11px] text-[#68736d] dark:text-[#7d8a83] truncate tabular-nums-strict">
+                  {formatContractVigency(activeContract)}
+                </div>
+              </>
+            )}
           </div>
 
           {/* Navigation */}
@@ -745,28 +819,74 @@ export function WorkspaceApp() {
           </nav>
 
           {/* Sidebar Footer */}
-          <div className="mt-auto pt-4 px-1 space-y-3">
+          <div className="mt-auto pt-4 px-1 space-y-2.5">
+            {currentUser?.role === 'ADMIN' && (
+              <Link
+                href="/admin/acessos"
+                className="w-full h-9 px-3 rounded-xl border border-[#b9dfc9] dark:border-[#1e4630] bg-[#f4fbf7] dark:bg-[#122119] hover:bg-[#e8f5ee] dark:hover:bg-[#162d21] text-[12.5px] font-medium text-[#167a45] dark:text-[#22a861] inline-flex items-center justify-center gap-2 transition-colors"
+              >
+                <ShieldCheck className="w-4 h-4" />
+                <span>Gestão de Acessos</span>
+              </Link>
+            )}
+
             <div className="p-3 rounded-xl bg-white/65 dark:bg-[#131917] border border-[#e3e8e5] dark:border-[#1f2623] text-[12px] tabular-nums-strict">
               <div className="flex items-center justify-between gap-2">
                 <span className="font-medium text-[#111614] dark:text-[#f1f5f3]">
                   Boletim ANP
                 </span>
-                <button
-                  type="button"
-                  onClick={() => void handleSyncAnp()}
-                  disabled={isSyncing}
-                  className="inline-flex items-center gap-1 text-[11.5px] font-medium text-[#167a45] dark:text-[#22a861] hover:underline cursor-pointer disabled:opacity-60"
-                >
-                  <RefreshCw
-                    className={`w-3 h-3 ${isSyncing ? 'animate-spin' : ''}`}
-                  />
-                  <span>{isSyncing ? 'Verificando' : 'Sincronizar'}</span>
-                </button>
+                {!isAuditor && (
+                  <button
+                    type="button"
+                    onClick={() => void handleSyncAnp()}
+                    disabled={isSyncing}
+                    className="inline-flex items-center gap-1 text-[11.5px] font-medium text-[#167a45] dark:text-[#22a861] hover:underline cursor-pointer disabled:opacity-60"
+                  >
+                    <RefreshCw
+                      className={`w-3 h-3 ${isSyncing ? 'animate-spin' : ''}`}
+                    />
+                    <span>{isSyncing ? 'Verificando' : 'Sincronizar'}</span>
+                  </button>
+                )}
               </div>
               <div className="mt-1 text-[11.5px] text-[#56615b] dark:text-[#89968f]">
                 {lastSyncNote}
               </div>
             </div>
+
+            {currentUser && (
+              <div className="p-3 rounded-xl bg-white/85 dark:bg-[#131917] border border-[#e3e8e5] dark:border-[#1f2623] space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-[12.5px] font-semibold text-[#111614] dark:text-[#f1f5f3] truncate">
+                      {currentUser.nome}
+                    </div>
+                    <div className="text-[11px] font-mono text-[#56615b] dark:text-[#89968f] truncate">
+                      {currentUser.email}
+                    </div>
+                  </div>
+                  <span
+                    className={`shrink-0 px-2 py-0.5 rounded-full text-[10.5px] font-semibold ${
+                      currentUser.role === 'ADMIN'
+                        ? 'bg-[#e8f5ee] dark:bg-[#152d21] text-[#167a45] dark:text-[#22a861]'
+                        : currentUser.role === 'GESTOR'
+                          ? 'bg-[#e0f2fe] dark:bg-[#13293a] text-[#0369a1] dark:text-[#38bdf8]'
+                          : 'bg-[#fef3c7] dark:bg-[#2f2411] text-[#b45309] dark:text-[#f59e0b]'
+                    }`}
+                  >
+                    {currentUser.role}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleLockAdminSession()}
+                  className="w-full h-8 px-2.5 rounded-lg border border-[#d0d7d3] dark:border-[#2a332f] bg-white dark:bg-[#171e1b] hover:bg-[#fff5f5] dark:hover:bg-[#2a1617] hover:text-[#c4242a] dark:hover:text-[#fca5a5] text-[12px] font-medium text-[#56615b] dark:text-[#93a098] inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span>Encerrar sessão</span>
+                </button>
+              </div>
+            )}
           </div>
         </aside>
 
@@ -862,15 +982,17 @@ export function WorkspaceApp() {
                 )}
               </button>
 
-              {/* Excel .xlsx Export Action */}
-              <button
-                type="button"
-                onClick={handleExportXlsx}
-                className="inline-flex items-center justify-center gap-1.5 h-8 px-3 rounded-lg border border-[#d0d7d3] dark:border-[#2a332f] bg-white dark:bg-[#141a17] hover:bg-[#f5f8f6] dark:hover:bg-[#1c2420] text-[#111614] dark:text-[#f1f5f3] text-[12.5px] font-medium whitespace-nowrap shrink-0 transition-all duration-150 active:scale-[0.98] cursor-pointer"
-              >
-                <FileSpreadsheet className="w-3.5 h-3.5 text-[#167a45] dark:text-[#22a861]" />
-                <span>Exportar .xlsx</span>
-              </button>
+              {/* Excel .xlsx Export Action (bloqueado para AUDITOR ou canExport=false) */}
+              {canExportExcel && !isAuditor && (
+                <button
+                  type="button"
+                  onClick={handleExportXlsx}
+                  className="inline-flex items-center justify-center gap-1.5 h-8 px-3 rounded-lg border border-[#d0d7d3] dark:border-[#2a332f] bg-white dark:bg-[#141a17] hover:bg-[#f5f8f6] dark:hover:bg-[#1c2420] text-[#111614] dark:text-[#f1f5f3] text-[12.5px] font-medium whitespace-nowrap shrink-0 transition-all duration-150 active:scale-[0.98] cursor-pointer"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5 text-[#167a45] dark:text-[#22a861]" />
+                  <span>Exportar .xlsx</span>
+                </button>
+              )}
             </div>
           </header>
 
@@ -891,15 +1013,21 @@ export function WorkspaceApp() {
                       }
                 }
               >
-                {view === 'memoria' && (
-                  <MemoriaView
-                    contract={activeContract}
-                    anp={activeAnp}
-                    calc={calc}
-                    onOpenPrintPreview={() => setIsPrintOpen(true)}
-                    onNavigateToContracts={() => handleSelectView('contratos')}
-                  />
-                )}
+                {view === 'memoria' &&
+                  (isAuditor ? (
+                    <RestrictedBanner
+                      sectionTitle="Memória de Cálculo e Tarifas"
+                      onGoToAnp={() => handleSelectView('anp')}
+                    />
+                  ) : (
+                    <MemoriaView
+                      contract={activeContract}
+                      anp={activeAnp}
+                      calc={calc}
+                      onOpenPrintPreview={() => setIsPrintOpen(true)}
+                      onNavigateToContracts={() => handleSelectView('contratos')}
+                    />
+                  ))}
                 {view === 'anp' && (
                   <AnpHistoryView
                     contract={activeContract}
@@ -909,54 +1037,69 @@ export function WorkspaceApp() {
                     onChangeScope={handleChangeScope}
                   />
                 )}
-                {view === 'contratos' && (
-                  <ContractsView
-                    contracts={contracts}
-                    activeContract={activeContract}
-                    anp={activeAnp}
-                    baseAnpScope={anpScopeMap[scope]}
-                    calc={calc}
-                    auditRecords={auditRecords}
-                    isAdminUnlocked={isAdminUnlocked}
-                    pinConfigured={pinConfigured}
-                    contractsMasked={contractsMasked}
-                    operatorName={operatorName}
-                    onChangeOperatorName={setOperatorName}
-                    onUnlockPin={handleUnlockContractsPin}
-                    onLockSession={handleLockAdminSession}
-                    onSelectContract={handleSelectContract}
-                    onSaveContract={handleSaveContract}
-                    onCreateContract={handleCreateContract}
-                    onDeleteContract={handleDeleteContract}
-                    onResetContracts={handleResetContracts}
-                  />
-                )}
-                {view === 'alertas' && (
-                  <AlertsView
-                    contracts={contracts}
-                    activeContract={activeContract}
-                    anp={activeAnp}
-                    baseAnpScope={anpScopeMap[scope]}
-                    calc={calc}
-                    onNotify={notify}
-                    onAuthChange={handleAlertsAuthChange}
-                  />
-                )}
+                {view === 'contratos' &&
+                  (isAuditor ? (
+                    <RestrictedBanner
+                      sectionTitle="Contratos, Gatilhos e Histórico"
+                      onGoToAnp={() => handleSelectView('anp')}
+                    />
+                  ) : (
+                    <ContractsView
+                      contracts={contracts}
+                      activeContract={activeContract}
+                      anp={activeAnp}
+                      baseAnpScope={anpScopeMap[scope]}
+                      calc={calc}
+                      auditRecords={auditRecords}
+                      isAdminUnlocked={isAdminUnlocked}
+                      pinConfigured={pinConfigured}
+                      contractsMasked={contractsMasked}
+                      operatorName={operatorName}
+                      onChangeOperatorName={setOperatorName}
+                      onUnlockPin={handleUnlockContractsPin}
+                      onLockSession={handleLockAdminSession}
+                      onSelectContract={handleSelectContract}
+                      onSaveContract={handleSaveContract}
+                      onCreateContract={handleCreateContract}
+                      onDeleteContract={handleDeleteContract}
+                      onResetContracts={handleResetContracts}
+                    />
+                  ))}
+                {view === 'alertas' &&
+                  (isAuditor ? (
+                    <RestrictedBanner
+                      sectionTitle="Alertas Corporativos por E-mail"
+                      description="A gestão de destinatários, histórico de disparos e alertas de gatilho contratual está bloqueada para o perfil Auditor."
+                      onGoToAnp={() => handleSelectView('anp')}
+                    />
+                  ) : (
+                    <AlertsView
+                      contracts={contracts}
+                      activeContract={activeContract}
+                      anp={activeAnp}
+                      baseAnpScope={anpScopeMap[scope]}
+                      calc={calc}
+                      onNotify={notify}
+                      onAuthChange={handleAlertsAuthChange}
+                    />
+                  ))}
               </motion.div>
             </AnimatePresence>
           </main>
         </div>
       </div>
 
-      {/* Print Preview Modal + Native Print A4 Sheet */}
-      <PrintDossier
-        isOpen={isPrintOpen}
-        onClose={() => setIsPrintOpen(false)}
-        contract={activeContract}
-        anp={activeAnp}
-        calc={calc}
-        auditRecords={auditRecords}
-      />
+      {/* Print Preview Modal + Native Print A4 Sheet (desabilitado para AUDITOR) */}
+      {!isAuditor && (
+        <PrintDossier
+          isOpen={isPrintOpen}
+          onClose={() => setIsPrintOpen(false)}
+          contract={activeContract}
+          anp={activeAnp}
+          calc={calc}
+          auditRecords={auditRecords}
+        />
+      )}
 
       {/* Subtle Floating Toast */}
       <AnimatePresence>

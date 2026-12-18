@@ -17,6 +17,7 @@ import {
 import { parseAnpWorkbook } from '@/lib/anpWorkbookParser';
 import { GET as getExportAnp, POST as postExportAnp } from '@/app/api/export-anp/route';
 import { GET as getExportExcel, POST as postExportExcel } from '@/app/api/export-excel/route';
+import { AUTH_SESSION_COOKIE, issueVerifiedSessionToken } from '@/lib/sessionCrypto';
 
 describe('Task P0-4 — Fim de Preços Sintéticos (+0.02) e Blindagem de Exportações XLSX', () => {
   beforeEach(() => {
@@ -111,11 +112,20 @@ describe('Task P0-4 — Fim de Preços Sintéticos (+0.02) e Blindagem de Export
     );
     assert.equal(unauthExcel.status, 401);
 
-    // 2) Autenticado, porém com parâmetros inválidos -> 400 / 413
-    const { token } = issueAdminSessionToken();
+    // 2) Autenticado (sessão 2FA), porém com parâmetros inválidos -> 400 / 413
+    process.env.AUTH_SESSION_SECRET = 'segredo-teste-exportacoes-2fa-2026';
+    delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+    const { token } = await issueVerifiedSessionToken({
+      sub: 'admin-export-test',
+      email: 'admin@casagrande.com.br',
+      nome: 'Admin Export',
+      role: 'ADMIN',
+      canExport: true,
+    });
+    const cookieHeader = `${AUTH_SESSION_COOKIE}=${token}`;
     const badAnoRes = await getExportAnp(
       new NextRequest('http://localhost:3000/api/export-anp?ano=2026%0d%0aEvil:1', {
-        headers: { 'x-admin-token': token },
+        headers: { cookie: cookieHeader },
       })
     );
     assert.equal(badAnoRes.status, 400);
@@ -125,8 +135,9 @@ describe('Task P0-4 — Fim de Preços Sintéticos (+0.02) e Blindagem de Export
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'x-admin-token': token,
+          cookie: cookieHeader,
           host: 'localhost:3000',
+          origin: 'http://localhost:3000',
         },
         body: JSON.stringify({ baseP0: -10 }),
       })
@@ -138,8 +149,9 @@ describe('Task P0-4 — Fim de Preços Sintéticos (+0.02) e Blindagem de Export
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'x-admin-token': token,
+          cookie: cookieHeader,
           host: 'localhost:3000',
+          origin: 'http://localhost:3000',
         },
         body: JSON.stringify({ anpHistory: new Array(305).fill({ year: 2026 }) }),
       })
@@ -153,8 +165,9 @@ describe('Task P0-4 — Fim de Preços Sintéticos (+0.02) e Blindagem de Export
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'x-admin-token': token,
+          cookie: cookieHeader,
           host: 'localhost:3000',
+          origin: 'http://localhost:3000',
         },
         body: JSON.stringify({
           baseP0: 5.96,

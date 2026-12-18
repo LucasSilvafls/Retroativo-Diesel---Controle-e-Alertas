@@ -1,14 +1,18 @@
-import { NextResponse } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { SupabaseAnpRow } from '@/lib/anpServerUtils';
+import { requireAuthSession } from '@/lib/authServer';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
 
-export async function GET() {
+export async function GET(req: NextRequest) {
+  const auth = await requireAuthSession(req, { resource: '/api/anp-history' });
+  if (!auth.ok) return auth.response;
+
   const supabaseUrl = (process.env.NEXT_PUBLIC_SUPABASE_URL || '').replace(/\/$/, '');
-  // Leitura pública de preços oficiais ANP utiliza preferencialmente a chave ANON sujeita ao RLS (princípio do menor privilégio)
+  // Sessão 2FA já validada: utiliza service_role no servidor para respeitar bloqueio anônimo no RLS
   const supabaseKey =
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY || '';
+    process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '';
 
   if (!supabaseUrl || !supabaseKey || supabaseUrl.includes('placeholder')) {
     return NextResponse.json({

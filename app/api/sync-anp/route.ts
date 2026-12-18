@@ -1,10 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import {
-  authorizeAdminApiRequest,
   checkActionCooldown,
   verifyCronAuthorization,
+  verifySameOriginMutation,
 } from '@/lib/adminSecurity';
 import { evaluateAndDispatchAnpAlerts } from '@/lib/alertsAutomation';
+import { recordSecurityAudit, requireAuthSession } from '@/lib/authServer';
 import {
   SupabaseAnpRow,
   extractStartDateFromAnpUrl,
@@ -219,23 +220,22 @@ async function upsertRecordsToSupabase(
 
 export async function POST(req: NextRequest) {
   const cronAuth = verifyCronAuthorization(req);
-  const adminAuth = cronAuth.authorized
-    ? { authorized: true, ip: 'cron' }
-    : authorizeAdminApiRequest(req);
-
-  if (!cronAuth.authorized && !adminAuth.authorized) {
-    return NextResponse.json(
-      {
-        success: false,
-        error:
-          'Sincronização restrita. Desbloqueie a sessão administrativa com o PIN antes de sincronizar.',
-      },
-      { status: 401 }
-    );
-  }
 
   if (!cronAuth.authorized) {
-    const cooldown = checkActionCooldown(`sync-anp:${adminAuth.ip}`, 15000);
+    if (!verifySameOriginMutation(req)) {
+      return NextResponse.json(
+        { success: false, error: 'Origem da requisição inválida (bloqueio CSRF).' },
+        { status: 403 }
+      );
+    }
+
+    const auth = await requireAuthSession(req, {
+      allowedRoles: ['ADMIN', 'GESTOR'],
+      resource: '/api/sync-anp',
+    });
+    if (!auth.ok) return auth.response;
+
+    const cooldown = checkActionCooldown(`sync-anp:${auth.user.id}`, 15000);
     if (!cooldown.allowed) {
       return NextResponse.json(
         {
@@ -248,6 +248,16 @@ export async function POST(req: NextRequest) {
         }
       );
     }
+
+    await recordSecurityAudit({
+      userId: auth.user.id,
+      email: auth.user.email,
+      role: auth.user.role,
+      acao: 'SYNC_ANP',
+      recurso: '/api/sync-anp',
+      ip: auth.ip,
+      userAgent: auth.userAgent,
+    });
   }
 
   try {

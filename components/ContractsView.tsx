@@ -637,10 +637,10 @@ export function ContractsView({
               <ShieldCheck className="w-4.5 h-4.5 text-[#167a45] dark:text-[#22a861] shrink-0 mt-0.5" />
               <div className="space-y-0.5">
                 <div className="text-[13.5px] font-semibold text-[#111614] dark:text-[#f1f5f3]">
-                  Edição contratual autorizada por PIN · Trilha de auditoria ativa
+                  Sessão 2FA autenticada · Trilha de auditoria ativa
                 </div>
                 <p className="text-[12px] text-[#56615b] dark:text-[#93a098]">
-                  Toda alteração grava responsável, IP de origem, timestamp, parâmetros anteriores e novos no servidor.
+                  Toda alteração grava automaticamente o usuário autenticado, IP de origem, timestamp, parâmetros anteriores e novos no servidor.
                 </p>
               </div>
             </div>
