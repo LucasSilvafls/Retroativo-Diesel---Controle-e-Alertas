@@ -86,8 +86,10 @@ export function AnpHistoryView({
     [rawScopeData, contract]
   );
 
-  const effectiveWindowMode: ContractAnpWindowMode =
-    windowMode === 'from_p0' && !vigenciaProbe.hasEarlierP0
+  const isRestricted = Boolean(contract.isRestricted);
+  const effectiveWindowMode: ContractAnpWindowMode = isRestricted
+    ? 'all'
+    : windowMode === 'from_p0' && !vigenciaProbe.hasEarlierP0
       ? 'vigencia'
       : windowMode;
 
@@ -107,13 +109,14 @@ export function AnpHistoryView({
   );
 
   const triggeredMonthYms = useMemo(() => {
+    if (isRestricted) return [];
     return activeSeries.points
       .filter((item) => {
         const pct = ((item.p - contract.p0) / Math.max(0.01, contract.p0)) * 100;
         return pct >= calc.thPct;
       })
       .map((item) => item.ym);
-  }, [activeSeries.points, contract.p0, calc.thPct]);
+  }, [activeSeries.points, contract.p0, calc.thPct, isRestricted]);
 
   const triggeredPoints = useMemo(() => {
     return activeSeries.points.filter((item) =>
@@ -127,16 +130,18 @@ export function AnpHistoryView({
       .slice()
       .reverse()
       .filter((item) => {
-        const pct = ((item.p - contract.p0) / Math.max(0.01, contract.p0)) * 100;
-        const over = pct >= calc.thPct;
-        if (onlyTriggers && !over) return false;
+        if (!isRestricted) {
+          const pct = ((item.p - contract.p0) / Math.max(0.01, contract.p0)) * 100;
+          const over = pct >= calc.thPct;
+          if (onlyTriggers && !over) return false;
+        }
         if (q) {
           const hay = `${item.m}/${item.year} ${item.shortLabel} ${item.fullMonth}`.toLowerCase();
           if (!hay.includes(q)) return false;
         }
         return true;
       });
-  }, [activeSeries.points, contract.p0, calc.thPct, onlyTriggers, searchQuery]);
+  }, [activeSeries.points, contract.p0, calc.thPct, onlyTriggers, searchQuery, isRestricted]);
 
   const triggeredCount = triggeredMonthYms.length;
   const activeAllowedMonths = onlyTriggers ? triggeredMonthYms : null;
@@ -450,8 +455,9 @@ export function AnpHistoryView({
               Data-base P0 / Gatilho
             </div>
             <div className="mt-0.5 text-[12.5px] font-mono font-medium text-[#111614] dark:text-[#f1f5f3] truncate">
-              {contract.p0Date} · {formatBrl(contract.p0)} →{' '}
-              {formatBrl(calc.triggerPrice)}
+              {isRestricted
+                ? 'Travado · Perfil Auditor'
+                : `${contract.p0Date} · ${formatBrl(contract.p0)} → ${formatBrl(calc.triggerPrice)}`}
             </div>
           </div>
 
@@ -842,40 +848,54 @@ export function AnpHistoryView({
                           <AnimatedNumber value={row.max} formatter={formatDec} />
                         </td>
                         <td className="py-3 px-3 text-right font-mono text-[#56615b] dark:text-[#93a098] whitespace-nowrap">
-                          <AnimatedNumber
-                            value={contract.p0}
-                            formatter={formatBrl}
-                          />
+                          {isRestricted ? (
+                            'R$ •••,••'
+                          ) : (
+                            <AnimatedNumber
+                              value={contract.p0}
+                              formatter={formatBrl}
+                            />
+                          )}
                         </td>
                         <td
                           className={`py-3 px-3 text-right font-mono whitespace-nowrap ${
-                            over
+                            !isRestricted && over
                               ? 'text-[#c4242a] dark:text-[#f05252] font-medium'
                               : 'text-[#111614] dark:text-[#e1e8e4]'
                           }`}
                         >
-                          <AnimatedNumber
-                            value={pct}
-                            formatter={(v) => formatSignedPct(v, 2)}
-                          />
+                          {isRestricted ? (
+                            '••,••%'
+                          ) : (
+                            <AnimatedNumber
+                              value={pct}
+                              formatter={(v) => formatSignedPct(v, 2)}
+                            />
+                          )}
                         </td>
                         <td className="py-3 pl-3 text-right whitespace-nowrap">
-                          <span
-                            className={`inline-flex items-center justify-end gap-1.5 text-[12.5px] font-medium ${
-                              over
-                                ? 'text-[#c4242a] dark:text-[#f05252]'
-                                : 'text-[#167a45] dark:text-[#22a861]'
-                            }`}
-                          >
-                            {over ? (
-                              <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                            ) : (
-                              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                            )}
-                            <span>
-                              {over ? 'Gatilho atingido' : 'Dentro do limiar'}
+                          {isRestricted ? (
+                            <span className="text-[12px] font-medium text-[#b45309] dark:text-[#f59e0b]">
+                              Travado (Auditor)
                             </span>
-                          </span>
+                          ) : (
+                            <span
+                              className={`inline-flex items-center justify-end gap-1.5 text-[12.5px] font-medium ${
+                                over
+                                  ? 'text-[#c4242a] dark:text-[#f05252]'
+                                  : 'text-[#167a45] dark:text-[#22a861]'
+                              }`}
+                            >
+                              {over ? (
+                                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                              ) : (
+                                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                              )}
+                              <span>
+                                {over ? 'Gatilho atingido' : 'Dentro do limiar'}
+                              </span>
+                            </span>
+                          )}
                         </td>
                       </motion.tr>
                     );

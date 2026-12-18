@@ -22,6 +22,7 @@ const files =
         'tests/test_p0_4_integrity_exports.ts',
         'tests/test_p0_5_contracts_pin.ts',
         'tests/test_p1_p3_hardening.ts',
+        'tests/test_auth_2fa_rbac.ts',
       ];
 
 for (const file of files) {

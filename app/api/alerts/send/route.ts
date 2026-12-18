@@ -1,14 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
-import {
-  authorizeAdminApiRequest,
-  checkActionCooldown,
-  verifySameOriginMutation,
-} from '@/lib/adminSecurity';
+import { checkActionCooldown, verifySameOriginMutation } from '@/lib/adminSecurity';
 import {
   deliverAndLogAlert,
   fetchAlertsFromSupabase,
 } from '@/lib/alertsServer';
 import type { AlertType } from '@/lib/alertsTypes';
+import { recordSecurityAudit, requireAuthSession } from '@/lib/authServer';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -31,18 +28,13 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const bodyToken = typeof body.token === 'string' ? body.token : null;
-  const pin = typeof body.pin === 'string' ? body.pin : null;
+  const auth = await requireAuthSession(req, {
+    allowedRoles: ['ADMIN', 'GESTOR'],
+    resource: '/api/alerts/send',
+  });
+  if (!auth.ok) return auth.response;
 
-  const auth = authorizeAdminApiRequest(req, { bodyToken, allowDirectPin: pin });
-  if (!auth.authorized) {
-    return NextResponse.json(
-      { success: false, error: 'Sessão bloqueada. Desbloqueie com o PIN administrativo.' },
-      { status: 401 }
-    );
-  }
-
-  const cooldown = checkActionCooldown(`smtp-send:${auth.ip}`, 5000);
+  const cooldown = checkActionCooldown(`smtp-send:${auth.user.id}`, 5000);
   if (!cooldown.allowed) {
     return NextResponse.json(
       {
@@ -69,11 +61,22 @@ export async function POST(req: NextRequest) {
     .trim()
     .slice(0, 180);
   const mensagem = String(body.mensagem || '').trim().slice(0, 4000);
-  const disparadoPor = String(body.disparadoPor || 'Gestão Contratual').trim().slice(0, 100);
+  const disparadoPor = `${auth.user.nome} (${auth.user.email})`.slice(0, 100);
   const details =
     body.details && typeof body.details === 'object' && !Array.isArray(body.details)
       ? (body.details as Record<string, unknown>)
       : {};
+
+  await recordSecurityAudit({
+    userId: auth.user.id,
+    email: auth.user.email,
+    role: auth.user.role,
+    acao: 'SEND_ALERT',
+    recurso: '/api/alerts/send',
+    ip: auth.ip,
+    userAgent: auth.userAgent,
+    detalhes: { tipo, contratoCodigo, assunto },
+  });
 
   if (!assunto) {
     return NextResponse.json(

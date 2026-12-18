@@ -409,11 +409,29 @@ export function getUiContractsForResponse(maskConfidential = false): Contract[] 
   return serverContractConfigs.map((cfg, idx) => {
     const ui = contractConfigToUiContract(cfg);
     if (!maskConfidential) return ui;
+    const seq = String(idx + 1).padStart(2, '0');
     return {
-      ...ui,
-      client: `Cliente Corporativo #${idx + 1}`,
-      code: `CT-CONFIDENCIAL-${idx + 1}`,
-      shortCode: `CT-0${idx + 1}`,
+      id: ui.id,
+      client: `Cliente Sigiloso #${seq}`,
+      code: `CT-BLOQUEADO-${seq}`,
+      shortCode: `SIGIL-${seq}`,
+      phase: 'Dados Travados (Perfil Auditor)',
+      vig: 'Acesso Restrito',
+      vigStart: undefined,
+      vigEnd: undefined,
+      isVigenciaAtiva: ui.isVigenciaAtiva,
+      p0: 0,
+      p0Date: 'Bloqueado',
+      w: 0,
+      th: 0,
+      triggerType: undefined,
+      customMultiplier: undefined,
+      prancha: 0,
+      plat: 0,
+      fleetCount: 0,
+      monthlyKmPrancha: 0,
+      monthlyKmPlat: 0,
+      isRestricted: true,
     };
   });
 }

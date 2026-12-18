@@ -5,11 +5,10 @@ import { beforeEach, describe, test } from 'node:test';
 import { NextRequest } from 'next/server';
 import { GET as getContracts, POST as postContracts } from '@/app/api/contracts/route';
 import {
-  ADMIN_SESSION_COOKIE,
   hashAdminPinScrypt,
-  issueAdminSessionToken,
   resetRateLimitsForTesting,
 } from '@/lib/adminSecurity';
+import { AUTH_SESSION_COOKIE, issueVerifiedSessionToken } from '@/lib/sessionCrypto';
 import { computeTariffMemory, INITIAL_CONTRACTS, type Contract } from '@/lib/contracts-data';
 import {
   getServerAuditLogsSnapshot,
@@ -56,9 +55,15 @@ describe('Task P0-5 — Proteção de Contratos no Backend via PIN, Fonte Única
   });
 
   test('2. Validação determinística server-side rejeita parâmetros negativos, absurdos ou datas invertidas com HTTP 400', async () => {
-    process.env.ALERT_ADMIN_PIN_HASH = hashAdminPinScrypt('847291');
-    process.env.ADMIN_SESSION_SECRET = 'segredo-sessao-contratos-p0-5-teste';
-    const session = issueAdminSessionToken();
+    process.env.AUTH_SESSION_SECRET = 'segredo-sessao-contratos-p0-5-teste';
+    delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+    const session = await issueVerifiedSessionToken({
+      sub: 'admin-p0-5',
+      email: 'admin@casagrande.com.br',
+      nome: 'Diretoria Financeira',
+      role: 'ADMIN',
+      canExport: true,
+    });
 
     assert.equal(
       validateAndNormalizeContractInput({
@@ -121,7 +126,7 @@ describe('Task P0-5 — Proteção de Contratos no Backend via PIN, Fonte Única
         'Content-Type': 'application/json',
         host: 'localhost:3000',
         origin: 'http://localhost:3000',
-        cookie: `${ADMIN_SESSION_COOKIE}=${session.token}`,
+        cookie: `${AUTH_SESSION_COOKIE}=${session.token}`,
       },
       body: JSON.stringify({
         action: 'update',
@@ -142,27 +147,18 @@ describe('Task P0-5 — Proteção de Contratos no Backend via PIN, Fonte Única
     assert.equal(badRes.status, 400);
   });
 
-  test('3. Sessão PIN autorizada persiste mutações na fonte única (compartilhada com alertas) e grava trilha de auditoria com IP e diff', async () => {
-    process.env.ALERT_ADMIN_PIN_HASH = hashAdminPinScrypt('516273');
-    process.env.ADMIN_SESSION_SECRET = 'segredo-sessao-contratos-p0-5-teste';
+  test('3. Sessão 2FA autorizada persiste mutações na fonte única (compartilhada com alertas) e grava trilha de auditoria com IP e diff', async () => {
+    process.env.AUTH_SESSION_SECRET = 'segredo-sessao-contratos-p0-5-teste';
+    delete process.env.SUPABASE_SERVICE_ROLE_KEY;
 
-    // Login via verify-pin em /api/contracts
-    const loginReq = new NextRequest('http://localhost:3000/api/contracts', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        host: 'localhost:3000',
-        origin: 'http://localhost:3000',
-        'x-forwarded-for': '198.51.100.77',
-      },
-      body: JSON.stringify({ action: 'verify-pin', pin: '516273' }),
+    const issued = await issueVerifiedSessionToken({
+      sub: 'admin-p0-5',
+      email: 'diretoria@casagrande.com.br',
+      nome: 'Diretoria Financeira',
+      role: 'ADMIN',
+      canExport: true,
     });
-    const loginRes = await postContracts(loginReq);
-    assert.equal(loginRes.status, 200);
-    const cookieHeader = loginRes.headers.get('set-cookie') || '';
-    const tokenMatch = cookieHeader.match(new RegExp(`${ADMIN_SESSION_COOKIE}=([^;]+)`));
-    assert.ok(tokenMatch?.[1], 'Cookie HttpOnly deve ser emitido');
-    const cookiePair = `${ADMIN_SESSION_COOKIE}=${tokenMatch![1]}`;
+    const cookiePair = `${AUTH_SESSION_COOKIE}=${issued.token}`;
 
     const initialTarget = getServerContractConfigsSnapshot()[0];
     assert.ok(initialTarget?.id);
@@ -222,7 +218,7 @@ describe('Task P0-5 — Proteção de Contratos no Backend via PIN, Fonte Única
     const logs = getServerAuditLogsSnapshot();
     assert.equal(logs.length, 1);
     assert.equal(logs[0].acao, 'ATUALIZAR_PARAMETROS');
-    assert.equal(logs[0].operador, 'Diretoria Financeira');
+    assert.equal(logs[0].operador, 'Diretoria Financeira (diretoria@casagrande.com.br)');
     assert.equal(logs[0].ip_origem, '198.51.100.77');
     assert.equal(logs[0].user_agent, 'AuditTestSuite/1.0');
     assert.equal((logs[0].valores_anteriores as Record<string, unknown>)?.baseP0, originalP0);
@@ -230,32 +226,50 @@ describe('Task P0-5 — Proteção de Contratos no Backend via PIN, Fonte Única
     assert.ok(logs[0].criado_em);
   });
 
-  test('4. Mascaramento confidencial opcional (CONTRACTS_REQUIRE_PIN_FOR_READ=true) oculta clientes sem PIN e revela com sessão válida', async () => {
-    process.env.ALERT_ADMIN_PIN_HASH = hashAdminPinScrypt('918273');
-    process.env.ADMIN_SESSION_SECRET = 'segredo-sessao-contratos-p0-5-teste';
-    process.env.CONTRACTS_REQUIRE_PIN_FOR_READ = 'true';
+  test('4. Acesso sem sessão retorna 401; perfil AUDITOR recebe dados mascarados e ADMIN vê valores reais', async () => {
+    process.env.AUTH_SESSION_SECRET = 'segredo-sessao-contratos-p0-5-teste';
+    delete process.env.SUPABASE_SERVICE_ROLE_KEY;
 
     const unauthRes = await getContracts(new NextRequest('http://localhost:3000/api/contracts'));
-    const unauthData = await unauthRes.json();
-    assert.equal(unauthData.authenticated, false);
-    assert.equal(unauthData.masked, true);
+    assert.equal(unauthRes.status, 401);
+
+    const auditorSession = await issueVerifiedSessionToken({
+      sub: 'auditor-p0-5',
+      email: 'auditor@casagrande.com.br',
+      nome: 'Auditor',
+      role: 'AUDITOR',
+      canExport: false,
+    });
+    const auditorRes = await getContracts(
+      new NextRequest('http://localhost:3000/api/contracts', {
+        headers: { cookie: `${AUTH_SESSION_COOKIE}=${auditorSession.token}` },
+      })
+    );
+    const auditorData = await auditorRes.json();
+    assert.equal(auditorData.masked, true);
     assert.ok(
-      unauthData.contracts.every((c: Contract) => c.client.startsWith('Cliente Corporativo #')),
-      'Nomes comerciais confidenciais devem estar mascarados sem PIN'
+      auditorData.contracts.every((c: Contract) => c.client.startsWith('Cliente Sigiloso #') && c.p0 === 0),
+      'Dados contratuais e tarifários devem estar mascarados/travados para AUDITOR'
     );
 
-    const session = issueAdminSessionToken();
+    const adminSession = await issueVerifiedSessionToken({
+      sub: 'admin-p0-5',
+      email: 'admin@casagrande.com.br',
+      nome: 'Admin',
+      role: 'ADMIN',
+      canExport: true,
+    });
     const authRes = await getContracts(
       new NextRequest('http://localhost:3000/api/contracts', {
-        headers: { cookie: `${ADMIN_SESSION_COOKIE}=${session.token}` },
+        headers: { cookie: `${AUTH_SESSION_COOKIE}=${adminSession.token}` },
       })
     );
     const authData = await authRes.json();
     assert.equal(authData.authenticated, true);
     assert.equal(authData.masked, false);
     assert.ok(
-      authData.contracts.some((c: Contract) => !c.client.startsWith('Cliente Corporativo #')),
-      'Nomes comerciais reais devem ser exibidos quando autenticado por PIN'
+      authData.contracts.some((c: Contract) => !c.client.startsWith('Cliente Sigiloso #') && c.p0 > 0),
+      'Dados comerciais reais devem ser exibidos quando autenticado como ADMIN'
     );
   });
 

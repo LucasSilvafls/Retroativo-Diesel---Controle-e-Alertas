@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import * as XLSX from 'xlsx';
-import { authorizeAdminApiRequest } from '@/lib/adminSecurity';
+import { verifySameOriginMutation } from '@/lib/adminSecurity';
+import { recordSecurityAudit, requireAuthSession } from '@/lib/authServer';
 import { ALL_INITIAL_ANP_HISTORY } from '@/lib/anpHistoryData';
 import {
   buildConsolidatedRows2026,
@@ -18,13 +19,12 @@ export const dynamic = 'force-dynamic';
 export const revalidate = 0;
 
 export async function GET(request: NextRequest) {
-  const auth = authorizeAdminApiRequest(request);
-  if (!auth.authorized) {
-    return NextResponse.json(
-      { sucesso: false, erro: 'Acesso restrito. Desbloqueie a sessão administrativa com o PIN.' },
-      { status: 401 }
-    );
-  }
+  const auth = await requireAuthSession(request, {
+    allowedRoles: ['ADMIN', 'GESTOR'],
+    requireExport: true,
+    resource: '/api/export-anp',
+  });
+  if (!auth.ok) return auth.response;
 
   try {
     const { searchParams } = new URL(request.url);
@@ -39,6 +39,17 @@ export async function GET(request: NextRequest) {
     if (!validated.ok) {
       return NextResponse.json({ sucesso: false, erro: validated.error }, { status: 400 });
     }
+
+    await recordSecurityAudit({
+      userId: auth.user.id,
+      email: auth.user.email,
+      role: auth.user.role,
+      acao: 'EXPORT_ANP',
+      recurso: '/api/export-anp',
+      ip: auth.ip,
+      userAgent: auth.userAgent,
+      detalhes: { method: 'GET', ano: validated.ano, cliente: validated.cliente },
+    });
 
     const pythonBuffer = await generateExcelWithOpenpyxl({
       baseP0: validated.baseP0,
@@ -96,13 +107,19 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  const auth = authorizeAdminApiRequest(request);
-  if (!auth.authorized) {
+  if (!verifySameOriginMutation(request)) {
     return NextResponse.json(
-      { sucesso: false, erro: 'Acesso restrito. Desbloqueie a sessão administrativa com o PIN.' },
-      { status: 401 }
+      { sucesso: false, erro: 'Origem da requisição inválida (bloqueio CSRF).' },
+      { status: 403 }
     );
   }
+
+  const auth = await requireAuthSession(request, {
+    allowedRoles: ['ADMIN', 'GESTOR'],
+    requireExport: true,
+    resource: '/api/export-anp',
+  });
+  if (!auth.ok) return auth.response;
 
   try {
     const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
@@ -117,6 +134,17 @@ export async function POST(request: NextRequest) {
     if (!validated.ok) {
       return NextResponse.json({ sucesso: false, erro: validated.error }, { status: 400 });
     }
+
+    await recordSecurityAudit({
+      userId: auth.user.id,
+      email: auth.user.email,
+      role: auth.user.role,
+      acao: 'EXPORT_ANP',
+      recurso: '/api/export-anp',
+      ip: auth.ip,
+      userAgent: auth.userAgent,
+      detalhes: { method: 'POST', ano: validated.ano, cliente: validated.cliente },
+    });
 
     if (Array.isArray(body.anpHistory) && body.anpHistory.length > 300) {
       return NextResponse.json(

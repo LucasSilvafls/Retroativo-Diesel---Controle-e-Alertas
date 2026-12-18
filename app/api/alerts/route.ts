@@ -1,18 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import {
-  attachAdminSessionCookie,
-  authorizeAdminApiRequest,
-  checkPinRateLimit,
-  clearAdminSessionCookie,
-  extractAdminTokenFromRequest,
-  extractClientIp,
-  isAdminPinConfigured,
-  issueAdminSessionToken,
-  recordPinAttempt,
-  revokeAdminSessionToken,
-  verifyAdminPinValue,
-  verifySameOriginMutation,
-} from '@/lib/adminSecurity';
+import { verifySameOriginMutation } from '@/lib/adminSecurity';
 import { evaluateAndDispatchAnpAlerts } from '@/lib/alertsAutomation';
 import {
   fetchAlertsFromSupabase,
@@ -20,27 +7,30 @@ import {
   getSupabaseServerConfig,
   isSupabaseTableMissing,
 } from '@/lib/alertsServer';
+import { recordSecurityAudit, requireAuthSession } from '@/lib/authServer';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
 
 export async function GET(req: NextRequest) {
+  const auth = await requireAuthSession(req, { resource: '/api/alerts' });
+  if (!auth.ok) return auth.response;
+
   const smtp = getSmtpConfig();
   const sb = getSupabaseServerConfig();
-  const pinConfigured = isAdminPinConfigured();
-  const auth = authorizeAdminApiRequest(req);
 
-  // Proteção LGPD (Art. 46): Não expor PII (nomes, e-mails, cargos, logs ou host SMTP) sem sessão autenticada
-  if (!auth.authorized) {
+  // Perfil AUDITOR não visualiza PII de destinatários, histórico de alertas nem host SMTP
+  if (auth.user.role === 'AUDITOR') {
     return NextResponse.json(
       {
         success: true,
-        authenticated: false,
+        authenticated: true,
+        restricted: true,
+        role: auth.user.role,
         supabaseConfigured: sb.configured,
         supabaseTablesReady: false,
         smtpConfigured: smtp.configured,
         smtpInfo: {},
-        pinConfigured,
         recipients: [],
         history: [],
       },
@@ -54,14 +44,15 @@ export async function GET(req: NextRequest) {
     {
       success: true,
       authenticated: true,
-      expiresAt: auth.expiresAt,
+      restricted: false,
+      role: auth.user.role,
+      expiresAt: auth.user.expiresAt,
       supabaseConfigured: data.configured,
       supabaseTablesReady: data.tablesReady,
       smtpConfigured: smtp.configured,
       smtpInfo: smtp.configured
         ? { host: smtp.host, port: smtp.port, from: smtp.from }
         : {},
-      pinConfigured,
       recipients: data.recipients,
       history: data.history,
       error: data.error,
@@ -78,6 +69,12 @@ export async function POST(req: NextRequest) {
     );
   }
 
+  const auth = await requireAuthSession(req, {
+    allowedRoles: ['ADMIN', 'GESTOR'],
+    resource: '/api/alerts',
+  });
+  if (!auth.ok) return auth.response;
+
   let body: Record<string, unknown> = {};
   try {
     body = (await req.json()) as Record<string, unknown>;
@@ -89,89 +86,6 @@ export async function POST(req: NextRequest) {
   }
 
   const action = String(body.action || '');
-  const bodyToken = typeof body.token === 'string' ? body.token : null;
-  const pin = typeof body.pin === 'string' ? body.pin : null;
-  const ip = extractClientIp(req);
-
-  if (action === 'logout') {
-    const activeToken = extractAdminTokenFromRequest(req, bodyToken);
-    revokeAdminSessionToken(activeToken);
-    const res = NextResponse.json({ success: true, authenticated: false });
-    return clearAdminSessionCookie(res);
-  }
-
-  if (action === 'verify-pin') {
-    if (!isAdminPinConfigured()) {
-      return NextResponse.json(
-        {
-          success: false,
-          error:
-            'PIN administrativo não configurado no servidor. Defina ALERT_ADMIN_PIN_HASH ou ALERT_ADMIN_PIN nas variáveis de ambiente.',
-        },
-        { status: 503 }
-      );
-    }
-
-    const rateCheck = checkPinRateLimit(ip);
-    if (!rateCheck.allowed) {
-      return NextResponse.json(
-        {
-          success: false,
-          error: `Muitas tentativas inválidas. Aguarde ${rateCheck.retryAfterSeconds}s antes de tentar novamente.`,
-          retryAfterSeconds: rateCheck.retryAfterSeconds,
-        },
-        {
-          status: 429,
-          headers: { 'Retry-After': String(rateCheck.retryAfterSeconds) },
-        }
-      );
-    }
-
-    const pinValid = verifyAdminPinValue(pin);
-    const attemptResult = recordPinAttempt(ip, pinValid);
-
-    if (!pinValid) {
-      if (attemptResult.locked) {
-        return NextResponse.json(
-          {
-            success: false,
-            error: `Sessão temporariamente bloqueada por excesso de tentativas. Aguarde ${attemptResult.retryAfterSeconds}s.`,
-            retryAfterSeconds: attemptResult.retryAfterSeconds,
-          },
-          {
-            status: 429,
-            headers: { 'Retry-After': String(attemptResult.retryAfterSeconds) },
-          }
-        );
-      }
-      return NextResponse.json(
-        {
-          success: false,
-          error: 'PIN administrativo incorreto.',
-          remainingAttempts: attemptResult.remainingAttempts,
-        },
-        { status: 401 }
-      );
-    }
-
-    const issued = issueAdminSessionToken();
-    const res = NextResponse.json({
-      success: true,
-      authenticated: true,
-      expiresAt: issued.expiresAt,
-      pinConfigured: true,
-    });
-    return attachAdminSessionCookie(res, issued.token, issued.expiresAt);
-  }
-
-  const auth = authorizeAdminApiRequest(req, { bodyToken, allowDirectPin: pin });
-  if (!auth.authorized) {
-    return NextResponse.json(
-      { success: false, error: 'Sessão bloqueada. Informe o PIN administrativo.' },
-      { status: 401 }
-    );
-  }
-
   const sb = getSupabaseServerConfig();
   if (!sb.configured) {
     return NextResponse.json({
@@ -238,6 +152,17 @@ export async function POST(req: NextRequest) {
     }
 
     const rows = await resp.json().catch(() => []);
+    await recordSecurityAudit({
+      userId: auth.user.id,
+      email: auth.user.email,
+      role: auth.user.role,
+      acao: 'ALERT_RECIPIENT_ADD',
+      recurso: '/api/alerts',
+      ip: auth.ip,
+      userAgent: auth.userAgent,
+      detalhes: { recipientEmail: email },
+    });
+
     return NextResponse.json({
       success: true,
       supabaseTablesReady: true,
@@ -286,6 +211,17 @@ export async function POST(req: NextRequest) {
     }
 
     const rows = await resp.json().catch(() => []);
+    await recordSecurityAudit({
+      userId: auth.user.id,
+      email: auth.user.email,
+      role: auth.user.role,
+      acao: 'ALERT_RECIPIENT_UPDATE',
+      recurso: `/api/alerts/${id}`,
+      ip: auth.ip,
+      userAgent: auth.userAgent,
+      detalhes: patch,
+    });
+
     return NextResponse.json({
       success: true,
       supabaseTablesReady: true,
@@ -318,12 +254,31 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    await recordSecurityAudit({
+      userId: auth.user.id,
+      email: auth.user.email,
+      role: auth.user.role,
+      acao: 'ALERT_RECIPIENT_DELETE',
+      recurso: `/api/alerts/${id}`,
+      ip: auth.ip,
+      userAgent: auth.userAgent,
+    });
+
     return NextResponse.json({ success: true, supabaseTablesReady: true });
   }
 
   if (action === 'run-auto-check') {
     const summary = await evaluateAndDispatchAnpAlerts({
-      sourceLabel: 'Avaliação Automática (Painel)',
+      sourceLabel: `Avaliação Automática (${auth.user.email})`,
+    });
+    await recordSecurityAudit({
+      userId: auth.user.id,
+      email: auth.user.email,
+      role: auth.user.role,
+      acao: 'ALERT_AUTO_CHECK',
+      recurso: '/api/alerts',
+      ip: auth.ip,
+      userAgent: auth.userAgent,
     });
     return NextResponse.json({
       success: true,

@@ -23,6 +23,7 @@ export interface Contract {
   fleetCount?: number;
   monthlyKmPrancha?: number;
   monthlyKmPlat?: number;
+  isRestricted?: boolean;
 }
 
 export interface AnpMonthPoint {
@@ -307,6 +308,34 @@ export function computeTariffMemory(
   ct: Contract,
   p1: number
 ): TariffComputation {
+  if (ct.isRestricted) {
+    return {
+      p1,
+      dg: 0,
+      dn: 0,
+      grossPct: 0,
+      netPct: 0,
+      thPct: 0,
+      marginPp: 0,
+      mult: 1,
+      rp: 0,
+      rl: 0,
+      dp: 0,
+      dl: 0,
+      trig: false,
+      triggerPrice: 0,
+      fleetCount: 0,
+      kmPrancha: 0,
+      kmPlat: 0,
+      fleetTotalKm: 0,
+      fleetPranchaMonthly: 0,
+      fleetPlatMonthly: 0,
+      fleetMonthlyImpact: 0,
+      fleetAnnualImpact: 0,
+      fleetAvgDeltaPerKm: 0,
+    };
+  }
+
   const safeP0 = Math.max(0.01, ct.p0);
   const safeW = Math.max(0.0001, ct.w);
   const dg = (p1 - safeP0) / safeP0;

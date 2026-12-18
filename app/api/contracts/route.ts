@@ -1,18 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
-import {
-  attachAdminSessionCookie,
-  authorizeAdminApiRequest,
-  checkPinRateLimit,
-  clearAdminSessionCookie,
-  extractAdminTokenFromRequest,
-  extractClientIp,
-  isAdminPinConfigured,
-  issueAdminSessionToken,
-  recordPinAttempt,
-  revokeAdminSessionToken,
-  verifyAdminPinValue,
-  verifySameOriginMutation,
-} from '@/lib/adminSecurity';
+import { verifySameOriginMutation } from '@/lib/adminSecurity';
+import { recordSecurityAudit, requireAuthSession } from '@/lib/authServer';
 import {
   applyServerContractCreation,
   applyServerContractDeletion,
@@ -28,20 +16,40 @@ export const dynamic = 'force-dynamic';
 export const revalidate = 0;
 
 export async function GET(req: NextRequest) {
-  const auth = authorizeAdminApiRequest(req);
-  const maskUnauthenticated =
-    !auth.authorized && process.env.CONTRACTS_REQUIRE_PIN_FOR_READ === 'true';
+  const auth = await requireAuthSession(req, { resource: '/api/contracts' });
+  if (!auth.ok) return auth.response;
 
-  const contracts = getUiContractsForResponse(maskUnauthenticated);
-  const auditRecords = await fetchAuditRecordsForWorkspace(auth.authorized);
+  const isAuditor = auth.user.role === 'AUDITOR';
+  const contracts = getUiContractsForResponse(isAuditor);
+  const auditRecords = isAuditor ? [] : await fetchAuditRecordsForWorkspace(true);
+
+  await recordSecurityAudit({
+    userId: auth.user.id,
+    email: auth.user.email,
+    role: auth.user.role,
+    acao: isAuditor ? 'VIEW_CONTRACTS_MASKED' : 'VIEW_CONTRACTS',
+    recurso: '/api/contracts',
+    ip: auth.ip,
+    userAgent: auth.userAgent,
+    detalhes: { count: contracts.length, masked: isAuditor },
+  });
 
   return NextResponse.json(
     {
       success: true,
-      authenticated: auth.authorized,
-      expiresAt: auth.expiresAt,
-      pinConfigured: isAdminPinConfigured(),
-      masked: maskUnauthenticated,
+      authenticated: true,
+      role: auth.user.role,
+      canEdit: !isAuditor,
+      canExport: auth.user.canExport,
+      expiresAt: auth.user.expiresAt,
+      masked: isAuditor,
+      user: {
+        id: auth.user.id,
+        email: auth.user.email,
+        nome: auth.user.nome,
+        role: auth.user.role,
+        canExport: auth.user.canExport,
+      },
       contracts,
       auditRecords,
     },
@@ -57,6 +65,12 @@ export async function POST(req: NextRequest) {
     );
   }
 
+  const auth = await requireAuthSession(req, {
+    allowedRoles: ['ADMIN', 'GESTOR'],
+    resource: '/api/contracts',
+  });
+  if (!auth.ok) return auth.response;
+
   let body: Record<string, unknown> = {};
   try {
     body = (await req.json()) as Record<string, unknown>;
@@ -68,97 +82,8 @@ export async function POST(req: NextRequest) {
   }
 
   const action = String(body.action || '');
-  const bodyToken = typeof body.token === 'string' ? body.token : null;
-  const pin = typeof body.pin === 'string' ? body.pin : null;
-  const ip = extractClientIp(req);
-  const userAgent = req.headers.get('user-agent') || 'unknown';
-  const operador = String(body.operador || 'Gestão Contratual').trim().slice(0, 120);
-
-  if (action === 'logout') {
-    const activeToken = extractAdminTokenFromRequest(req, bodyToken);
-    revokeAdminSessionToken(activeToken);
-    const res = NextResponse.json({ success: true, authenticated: false });
-    return clearAdminSessionCookie(res);
-  }
-
-  if (action === 'verify-pin') {
-    if (!isAdminPinConfigured()) {
-      return NextResponse.json(
-        {
-          success: false,
-          error:
-            'PIN administrativo não configurado no servidor. Defina ALERT_ADMIN_PIN_HASH ou ALERT_ADMIN_PIN nas variáveis de ambiente.',
-        },
-        { status: 503 }
-      );
-    }
-
-    const rateCheck = checkPinRateLimit(ip);
-    if (!rateCheck.allowed) {
-      return NextResponse.json(
-        {
-          success: false,
-          error: `Muitas tentativas inválidas. Aguarde ${rateCheck.retryAfterSeconds}s.`,
-          retryAfterSeconds: rateCheck.retryAfterSeconds,
-        },
-        {
-          status: 429,
-          headers: { 'Retry-After': String(rateCheck.retryAfterSeconds) },
-        }
-      );
-    }
-
-    const pinValid = verifyAdminPinValue(pin);
-    const attempt = recordPinAttempt(ip, pinValid);
-    if (!pinValid) {
-      if (attempt.locked) {
-        return NextResponse.json(
-          {
-            success: false,
-            error: `Bloqueio temporário anti-força bruta ativo por ${attempt.retryAfterSeconds}s.`,
-            retryAfterSeconds: attempt.retryAfterSeconds,
-          },
-          {
-            status: 429,
-            headers: { 'Retry-After': String(attempt.retryAfterSeconds) },
-          }
-        );
-      }
-      return NextResponse.json(
-        {
-          success: false,
-          error: 'PIN administrativo incorreto.',
-          remainingAttempts: attempt.remainingAttempts,
-        },
-        { status: 401 }
-      );
-    }
-
-    const issued = issueAdminSessionToken();
-    const contracts = getUiContractsForResponse(false);
-    const auditRecords = await fetchAuditRecordsForWorkspace(true);
-    const res = NextResponse.json({
-      success: true,
-      authenticated: true,
-      expiresAt: issued.expiresAt,
-      pinConfigured: true,
-      contracts,
-      auditRecords,
-    });
-    return attachAdminSessionCookie(res, issued.token, issued.expiresAt);
-  }
-
-  // Todas as mutações contratuais exigem autorização administrativa válida por PIN no backend
-  const auth = authorizeAdminApiRequest(req, { bodyToken, allowDirectPin: pin });
-  if (!auth.authorized) {
-    return NextResponse.json(
-      {
-        success: false,
-        error: 'Alteração bloqueada: informe o PIN administrativo para modificar parâmetros de contrato.',
-      },
-      { status: 401 }
-    );
-  }
+  // Operador derivado exclusivamente da identidade autenticada (não falsificável pelo cliente)
+  const operador = `${auth.user.nome} (${auth.user.email})`.slice(0, 120);
 
   if (action === 'update') {
     const contractPayload =
@@ -177,7 +102,18 @@ export async function POST(req: NextRequest) {
       contract: validation.contract,
       operador,
       ip: auth.ip,
-      userAgent,
+      userAgent: auth.userAgent,
+    });
+
+    await recordSecurityAudit({
+      userId: auth.user.id,
+      email: auth.user.email,
+      role: auth.user.role,
+      acao: 'UPDATE_CONTRACT',
+      recurso: `/api/contracts/${result.updated.code}`,
+      ip: auth.ip,
+      userAgent: auth.userAgent,
+      detalhes: { contractId: result.updated.id, code: result.updated.code },
     });
 
     return NextResponse.json({
@@ -211,7 +147,18 @@ export async function POST(req: NextRequest) {
       closeSourceId,
       operador,
       ip: auth.ip,
-      userAgent,
+      userAgent: auth.userAgent,
+    });
+
+    await recordSecurityAudit({
+      userId: auth.user.id,
+      email: auth.user.email,
+      role: auth.user.role,
+      acao: 'CREATE_CONTRACT',
+      recurso: `/api/contracts/${result.created.code}`,
+      ip: auth.ip,
+      userAgent: auth.userAgent,
+      detalhes: { contractId: result.created.id, code: result.created.code, closeSourceId },
     });
 
     return NextResponse.json({
@@ -235,7 +182,7 @@ export async function POST(req: NextRequest) {
       id,
       operador,
       ip: auth.ip,
-      userAgent,
+      userAgent: auth.userAgent,
     });
 
     if (!result.ok || !result.contracts || !result.audit) {
@@ -245,6 +192,17 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    await recordSecurityAudit({
+      userId: auth.user.id,
+      email: auth.user.email,
+      role: auth.user.role,
+      acao: 'DELETE_CONTRACT',
+      recurso: `/api/contracts/${id}`,
+      ip: auth.ip,
+      userAgent: auth.userAgent,
+      detalhes: { contractId: id },
+    });
+
     return NextResponse.json({
       success: true,
       contracts: result.contracts,
@@ -253,10 +211,37 @@ export async function POST(req: NextRequest) {
   }
 
   if (action === 'reset') {
+    if (auth.user.role !== 'ADMIN') {
+      await recordSecurityAudit({
+        userId: auth.user.id,
+        email: auth.user.email,
+        role: auth.user.role,
+        acao: 'ACCESS_DENIED',
+        recurso: '/api/contracts#reset',
+        ip: auth.ip,
+        userAgent: auth.userAgent,
+        detalhes: { reason: 'admin_only_reset' },
+      });
+      return NextResponse.json(
+        { success: false, error: 'Apenas administradores podem restaurar os contratos padrão.' },
+        { status: 403 }
+      );
+    }
+
     const result = await applyServerContractsReset({
       operador,
       ip: auth.ip,
-      userAgent,
+      userAgent: auth.userAgent,
+    });
+
+    await recordSecurityAudit({
+      userId: auth.user.id,
+      email: auth.user.email,
+      role: auth.user.role,
+      acao: 'RESET_CONTRACTS',
+      recurso: '/api/contracts#reset',
+      ip: auth.ip,
+      userAgent: auth.userAgent,
     });
 
     return NextResponse.json({

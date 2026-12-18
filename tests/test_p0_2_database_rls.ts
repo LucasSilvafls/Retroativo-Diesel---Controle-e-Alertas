@@ -87,16 +87,12 @@ describe('Task P0-2 — Hardening de Supabase RLS, Views security_invoker, Locks
     assert.ok(sql08.includes('chk_contratos_limites_negocio'));
   });
 
-  test('7. Rota /api/anp-history prioriza ANON_KEY (menor privilégio) e não expõe texto bruto de erro PostgREST', () => {
+  test('7. Rota /api/anp-history exige sessão 2FA e não expõe texto bruto de erro PostgREST', () => {
     const routeSrc = fs.readFileSync(
       path.resolve(process.cwd(), 'app/api/anp-history/route.ts'),
       'utf8'
     );
-    assert.ok(
-      routeSrc.includes(
-        'process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY'
-      )
-    );
+    assert.ok(routeSrc.includes('requireAuthSession'));
     assert.equal(routeSrc.includes('errText.slice(0, 200)}`'), false);
   });
 });
