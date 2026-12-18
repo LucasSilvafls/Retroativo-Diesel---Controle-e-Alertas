@@ -69,10 +69,20 @@ function pruneMapBySize<T>(map: Map<string, T>) {
   if (oldestKey) map.delete(oldestKey);
 }
 
+function getNormalizedSupabaseOrigin(): string | null {
+  const raw = (process.env.NEXT_PUBLIC_SUPABASE_URL || '').trim();
+  if (!raw || raw.includes('placeholder')) return null;
+  try {
+    return new URL(raw).origin;
+  } catch {
+    return null;
+  }
+}
+
 export function getSupabaseAdminClient(): SupabaseClient | null {
-  const url = (process.env.NEXT_PUBLIC_SUPABASE_URL || '').trim();
+  const url = getNormalizedSupabaseOrigin();
   const serviceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
-  if (!url || !serviceKey || url.includes('placeholder')) return null;
+  if (!url || !serviceKey) return null;
 
   return createClient(url, serviceKey, {
     auth: { autoRefreshToken: false, persistSession: false },
@@ -80,9 +90,9 @@ export function getSupabaseAdminClient(): SupabaseClient | null {
 }
 
 export function getSupabaseAnonAuthClient(): SupabaseClient | null {
-  const url = (process.env.NEXT_PUBLIC_SUPABASE_URL || '').trim();
+  const url = getNormalizedSupabaseOrigin();
   const anonKey = (process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '').trim();
-  if (!url || !anonKey || url.includes('placeholder')) return null;
+  if (!url || !anonKey) return null;
 
   return createClient(url, anonKey, {
     auth: { autoRefreshToken: false, persistSession: false },

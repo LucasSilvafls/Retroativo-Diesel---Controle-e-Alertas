@@ -54,18 +54,30 @@ async function main() {
 
   if (!email || !email.includes('@')) {
     console.error('Erro: informe --email=usuario@dominio.com');
-    process.exit(1);
+    process.exitCode = 1;
+    return;
   }
   if (password.length < 8) {
     console.error('Erro: informe --password com ao menos 8 caracteres.');
-    process.exit(1);
+    process.exitCode = 1;
+    return;
   }
 
-  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  if (!supabaseUrl || !serviceRoleKey) {
+  const rawSupabaseUrl = (process.env.NEXT_PUBLIC_SUPABASE_URL || '').trim();
+  const serviceRoleKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  if (!rawSupabaseUrl || !serviceRoleKey) {
     console.error('Erro: NEXT_PUBLIC_SUPABASE_URL e SUPABASE_SERVICE_ROLE_KEY são obrigatórias.');
-    process.exit(1);
+    process.exitCode = 1;
+    return;
+  }
+
+  let supabaseUrl = rawSupabaseUrl;
+  try {
+    supabaseUrl = new URL(rawSupabaseUrl).origin;
+  } catch {
+    console.error(`Erro: NEXT_PUBLIC_SUPABASE_URL inválida: ${rawSupabaseUrl}`);
+    process.exitCode = 1;
+    return;
   }
 
   const admin = createClient(supabaseUrl, serviceRoleKey, {
@@ -79,7 +91,8 @@ async function main() {
   });
   if (listError) {
     console.error('Erro ao listar usuários:', listError.message);
-    process.exit(1);
+    process.exitCode = 1;
+    return;
   }
 
   let user = listData.users.find((u) => (u.email || '').toLowerCase() === email);
@@ -92,7 +105,8 @@ async function main() {
     });
     if (createError || !created.user) {
       console.error('Erro ao criar usuário:', createError?.message || 'desconhecido');
-      process.exit(1);
+      process.exitCode = 1;
+      return;
     }
     user = created.user;
     console.log(`Usuário criado no Supabase Auth: ${user.email} (${user.id})`);
@@ -104,7 +118,8 @@ async function main() {
     });
     if (updateErr) {
       console.error('Erro ao atualizar senha do usuário existente:', updateErr.message);
-      process.exit(1);
+      process.exitCode = 1;
+      return;
     }
     console.log(`Usuário existente atualizado no Supabase Auth: ${user.email} (${user.id})`);
   }
@@ -124,7 +139,8 @@ async function main() {
 
   if (profileError) {
     console.error('Erro ao configurar perfil ADMIN em perfis_usuario:', profileError.message);
-    process.exit(1);
+    process.exitCode = 1;
+    return;
   }
 
   console.log(`Perfil ADMIN ativado com sucesso para ${email}.`);
