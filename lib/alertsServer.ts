@@ -61,15 +61,40 @@ export interface SmtpConfig {
   from: string;
 }
 
+function stripOuterQuotes(raw?: string | null): string {
+  const trimmed = (raw || '').trim();
+  if (
+    trimmed.length >= 2 &&
+    ((trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+      (trimmed.startsWith("'") && trimmed.endsWith("'")))
+  ) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
 export function getSmtpConfig(): SmtpConfig {
-  const host = (process.env.SMTP_HOST || '').trim();
-  const port = Number(process.env.SMTP_PORT || '587') || 587;
-  const secure = process.env.SMTP_SECURE === 'true' || port === 465;
-  const user = (process.env.SMTP_USER || '').trim();
-  const pass = (process.env.SMTP_PASS || '').trim();
-  const from =
-    (process.env.SMTP_FROM || '').trim() ||
-    (user ? `Casagrande Gestão Contratual <${user}>` : '');
+  const host = stripOuterQuotes(process.env.SMTP_HOST);
+  const port = Number(stripOuterQuotes(process.env.SMTP_PORT) || '587') || 587;
+  const secureRaw = stripOuterQuotes(process.env.SMTP_SECURE).toLowerCase();
+  const secure = secureRaw === 'true' || port === 465;
+  const user = stripOuterQuotes(process.env.SMTP_USER);
+  const pass = stripOuterQuotes(process.env.SMTP_PASS);
+  const rawFrom = stripOuterQuotes(process.env.SMTP_FROM);
+
+  let from = rawFrom || (user ? `Casagrande Gestão Contratual <${user}>` : '');
+  // Se estiver usando Gmail SMTP, garante alinhamento SPF/DKIM com o remetente autenticado
+  // preservando o nome de exibição configurado em SMTP_FROM (evita rejeição/quarentena por From inválido)
+  if (user && host.toLowerCase().includes('gmail.com')) {
+    const emailInFrom = rawFrom.match(/<([^>]+)>/)?.[1]?.trim().toLowerCase() || '';
+    if (!emailInFrom || emailInFrom !== user.toLowerCase()) {
+      const displayName = rawFrom
+        .replace(/<[^>]*>/g, '')
+        .replace(/["\r\n]+/g, ' ')
+        .trim();
+      from = `${displayName || 'Casagrande Gestão Contratual'} <${user}>`;
+    }
+  }
 
   return {
     configured: Boolean(host && user && pass),
